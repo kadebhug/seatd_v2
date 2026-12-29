@@ -11,6 +11,11 @@ const displayAppVersion = '0.1.0';
 /// How often a paired display asks for a new snapshot.
 const syncInterval = Duration(seconds: 30);
 
+/// How long one API request may take before it counts as failed.
+///
+/// A sync makes two requests, so a hung sync ends before the next one is due.
+const defaultRequestTimeout = Duration(seconds: 10);
+
 /// Data older than this is never shown as live: three missed syncs in a row.
 const staleAfter = Duration(seconds: 90);
 
@@ -563,16 +568,21 @@ abstract class DisplayGateway {
 }
 
 class SeatdHttpDisplayGateway implements DisplayGateway {
-  SeatdHttpDisplayGateway({required this.baseUrl, http.Client? client})
-    : _client = client ?? http.Client();
+  SeatdHttpDisplayGateway({
+    required this.baseUrl,
+    http.Client? client,
+    this.requestTimeout = defaultRequestTimeout,
+  }) : _client = client ?? http.Client();
 
   final Uri baseUrl;
+  final Duration requestTimeout;
   final http.Client _client;
 
   @override
   Future<PairDeviceResponse> pair(String code) async {
-    final response = await _client.post(
-      baseUrl.resolve(pairDeviceEndpoint),
+    final response = await _send(
+      'POST',
+      pairDeviceEndpoint,
       headers: const {'Content-Type': 'application/json'},
       body: jsonEncode(
         PairDeviceRequest(
@@ -589,8 +599,9 @@ class SeatdHttpDisplayGateway implements DisplayGateway {
 
   @override
   Future<Device> heartbeat(String credential) async {
-    final response = await _client.post(
-      baseUrl.resolve(deviceHeartbeatEndpoint),
+    final response = await _send(
+      'POST',
+      deviceHeartbeatEndpoint,
       headers: {
         'Authorization': 'Bearer $credential',
         'Content-Type': 'application/json',
@@ -607,11 +618,39 @@ class SeatdHttpDisplayGateway implements DisplayGateway {
 
   @override
   Future<LocationSnapshotResponse> loadSnapshot(String credential) async {
-    final response = await _client.get(
-      baseUrl.resolve(displaySnapshotEndpoint),
+    final response = await _send(
+      'GET',
+      displaySnapshotEndpoint,
       headers: {'Authorization': 'Bearer $credential'},
     );
     return LocationSnapshotResponse.fromJson(_decodeSuccess(response));
+  }
+
+  /// Sends a request, closing its connection if it exceeds [requestTimeout].
+  Future<http.Response> _send(
+    String method,
+    String endpoint, {
+    required Map<String, String> headers,
+    String? body,
+  }) async {
+    final abort = Completer<void>();
+    final request = http.AbortableRequest(
+      method,
+      baseUrl.resolve(endpoint),
+      abortTrigger: abort.future,
+    )..headers.addAll(headers);
+    if (body != null) {
+      request.body = body;
+    }
+    try {
+      return await _client
+          .send(request)
+          .then(http.Response.fromStream)
+          .timeout(requestTimeout);
+    } on TimeoutException {
+      abort.complete();
+      rethrow;
+    }
   }
 
   Map<String, Object?> _decodeSuccess(http.Response response) {

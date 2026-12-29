@@ -4,6 +4,8 @@ import 'dart:convert';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
 import 'package:seatd_client/seatd_client.dart';
 import 'package:seatd_display/main.dart';
 
@@ -193,12 +195,72 @@ void main() {
     expect(find.text('Updated 09:15'), findsOneWidget);
   });
 
+  for (final endpoint in [deviceHeartbeatEndpoint, displaySnapshotEndpoint]) {
+    testWidgets('syncs again after a request to $endpoint hangs', (
+      tester,
+    ) async {
+      var hanging = true;
+      final client = MockClient((request) {
+        if (hanging && request.url.path == endpoint) {
+          return Completer<http.Response>().future;
+        }
+        return Future.value(
+          http.Response(
+            jsonEncode(
+              request.url.path == deviceHeartbeatEndpoint
+                  ? _deviceJson
+                  : _snapshotJson,
+            ),
+            200,
+          ),
+        );
+      });
+      await tester.pumpWidget(
+        SeatdDisplayApp(
+          gateway: SeatdHttpDisplayGateway(
+            baseUrl: Uri.parse('https://seatd.test'),
+            client: client,
+          ),
+          store: MemoryDisplayStore(credential: 'demo-credential'),
+        ),
+      );
+      await tester.pump();
+      expect(find.text('No sync yet'), findsOneWidget);
+
+      hanging = false;
+      await tester.pump(syncInterval);
+      await tester.pumpAndSettle();
+      expect(find.text('Live'), findsOneWidget);
+    });
+  }
+
   test('data stamped well in the future is stale', () {
     final now = DateTime(2026, 1, 2, 9, 15);
     expect(isStale(now.add(const Duration(hours: 1)), now), isTrue);
     expect(isStale(now.add(const Duration(seconds: 1)), now), isFalse);
   });
 }
+
+const _deviceJson = {
+  'id': '66666666-6666-6666-6666-666666666666',
+  'organisationId': testOrganisationId,
+  'locationId': testLocationId,
+  'name': 'Test display',
+  'deviceType': 'display',
+  'platform': 'android',
+  'appVersion': displayAppVersion,
+  'trustState': 'trusted',
+  'registeredAt': '2026-01-02T09:15:00Z',
+  'heartbeatIntervalSeconds': 60,
+};
+
+const _snapshotJson = {
+  'organisationId': testOrganisationId,
+  'locationId': testLocationId,
+  'cursor': 'test',
+  'tables': <Object?>[],
+  'assists': <Object?>[],
+};
 
 class OfflineGateway extends DemoDisplayGateway {
   @override

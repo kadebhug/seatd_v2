@@ -17,7 +17,7 @@ Revoking a device marks the device revoked and revokes active credentials. A rev
 
 ## Offline Display Behaviour
 
-The display caches the last successful location snapshot locally. When network calls fail it keeps rendering that snapshot, marks the display offline, and continues retrying. It does not hide the stale state indicator.
+The display caches the last successful location snapshot locally. When network calls fail it keeps rendering that snapshot, marks the display offline, and continues retrying. A request that gets no complete answer within 10 seconds counts as failed, so one that hangs does not stop later syncs. It does not hide the stale state indicator.
 
 The time each snapshot was received is saved with it, so **Updated** keeps showing that original time after a restart, with the date if it was not today. The header shows:
 
