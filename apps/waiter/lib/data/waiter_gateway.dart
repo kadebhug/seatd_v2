@@ -31,12 +31,12 @@ class SeatdHttpWaiterGateway implements WaiterGateway {
   final http.Client _client;
   WaiterSession? session;
 
+  /// The API derives the actor and device from the credential, and rejects
+  /// requests that claim either through headers.
   Map<String, String> _headers(WaiterSession session) => {
     'Authorization': 'Bearer ${session.credential}',
     'X-Seatd-Organisation-ID': session.organisationId,
     'X-Seatd-Location-ID': session.locationId,
-    'X-Seatd-Actor-Ref': 'device:${session.deviceId}',
-    'X-Seatd-Device-ID': session.deviceId,
     'Content-Type': 'application/json',
   };
 
