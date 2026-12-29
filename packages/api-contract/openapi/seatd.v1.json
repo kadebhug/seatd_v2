@@ -1029,7 +1029,7 @@
       "get": {
         "operationId": "connectRealtime",
         "summary": "Connect to realtime operational events",
-        "description": "HTTP WebSocket upgrade endpoint. Clients authenticate either with Authorization: Bearer <device credential> or with the organisation, location, actor, and device headers. After a successful 101 response, the server sends JSON text frames matching RealtimeMessage. Delivery is scoped to the requested location. Clients must ignore duplicate events by eventId, ignore stale entity updates by comparing version, and recover by loading /v1/sync/location-snapshot before reconnecting when the socket closes.",
+        "description": "HTTP WebSocket upgrade endpoint. Clients authenticate with Authorization: Bearer <device credential>, which also decides the organisation and location. The organisation, location, actor, and device headers are accepted instead only when the service runs in a local or test environment. After a successful 101 response, the server sends JSON text frames matching RealtimeMessage. Delivery is scoped to that location. Clients must ignore duplicate events by eventId, ignore stale entity updates by comparing version, and recover by loading /v1/sync/location-snapshot before reconnecting when the socket closes.",
         "parameters": [
           {
             "$ref": "#/components/parameters/BearerAuthorizationHeaderOptional"
@@ -1079,19 +1079,22 @@
     "/v1/sync/location-snapshot": {
       "get": {
         "operationId": "getLocationSnapshot",
-        "description": "Returns the authoritative location state and an opaque cursor for realtime recovery.",
+        "description": "Returns the authoritative location state and an opaque cursor for realtime recovery. Clients authenticate with Authorization: Bearer <device credential>. Identity headers without a credential are accepted only in local and test environments.",
         "parameters": [
           {
-            "$ref": "#/components/parameters/OrganisationHeader"
+            "$ref": "#/components/parameters/BearerAuthorizationHeaderOptional"
           },
           {
-            "$ref": "#/components/parameters/LocationHeader"
+            "$ref": "#/components/parameters/OrganisationHeaderOptional"
           },
           {
-            "$ref": "#/components/parameters/ActorHeader"
+            "$ref": "#/components/parameters/LocationHeaderOptional"
           },
           {
-            "$ref": "#/components/parameters/DeviceHeaderRequired"
+            "$ref": "#/components/parameters/ActorHeaderOptional"
+          },
+          {
+            "$ref": "#/components/parameters/DeviceHeader"
           }
         ],
         "responses": {
@@ -1107,19 +1110,22 @@
     "/v1/sync/events": {
       "get": {
         "operationId": "listSyncEvents",
-        "description": "Returns realtime delivery messages newer than an opaque cursor. Clients should process events in response order and persist the returned cursor after successful processing.",
+        "description": "Returns realtime delivery messages newer than an opaque cursor. Clients should process events in response order and persist the returned cursor after successful processing. Clients authenticate with Authorization: Bearer <device credential>. Identity headers without a credential are accepted only in local and test environments.",
         "parameters": [
           {
-            "$ref": "#/components/parameters/OrganisationHeader"
+            "$ref": "#/components/parameters/BearerAuthorizationHeaderOptional"
           },
           {
-            "$ref": "#/components/parameters/LocationHeader"
+            "$ref": "#/components/parameters/OrganisationHeaderOptional"
           },
           {
-            "$ref": "#/components/parameters/ActorHeader"
+            "$ref": "#/components/parameters/LocationHeaderOptional"
           },
           {
-            "$ref": "#/components/parameters/DeviceHeaderRequired"
+            "$ref": "#/components/parameters/ActorHeaderOptional"
+          },
+          {
+            "$ref": "#/components/parameters/DeviceHeader"
           },
           {
             "name": "after",

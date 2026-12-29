@@ -13,20 +13,28 @@ Clients connect with an HTTP WebSocket upgrade:
 
 `GET /v1/realtime`
 
-Clients may authenticate with `Authorization: Bearer <device credential>`.
-During the current development identity phase, clients may also authenticate
-with these headers:
+Clients authenticate with `Authorization: Bearer <device credential>`, using the
+credential issued when the device was paired. The same rule covers the sync
+endpoints. The credential must belong to a trusted device that is assigned to a
+location and allowed to read operations. It also decides the organisation and
+location: `X-Seatd-*` headers sent beside it are ignored.
+
+In staging and production, a request without a device credential is refused with
+`401 unauthorized`, whatever headers it carries. Access tokens are not accepted
+in URLs.
+
+When `SEATD_ENV` is `local` or `test`, clients may instead identify themselves
+with these headers. They carry IDs rather than secrets, so they are a development
+convenience and not authentication:
 
 - `X-Seatd-Organisation-ID`
 - `X-Seatd-Location-ID`
 - `X-Seatd-Actor-Ref`
 - `X-Seatd-Device-ID`
 
-Access tokens are not accepted in URLs. The gateway authorizes a header-based
-connection by checking that the device is trusted for the organisation/location
-and that the actor has `operations.read` through a location or organisation
-membership. Bearer device credentials must belong to a trusted device assigned
-to a location and allowed to read operations.
+A header-based connection still needs a trusted device for the
+organisation/location, and an actor with `operations.read` through a location or
+organisation membership.
 
 ## Message
 
@@ -55,7 +63,7 @@ Delivery is scoped to a location. Clients must ignore duplicate events by `event
 
 On reconnect:
 
-1. Authenticate using the same headers.
+1. Authenticate with the same device credential.
 2. Call `GET /v1/sync/location-snapshot` to load authoritative tables, active assists, and a cursor.
 3. Subscribe to `GET /v1/realtime`.
 4. Process only events newer than the snapshot cursor.

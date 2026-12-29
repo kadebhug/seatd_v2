@@ -382,7 +382,8 @@ boundary in place.
 Evidence:
 
 - API request context comes from `X-Seatd-*` headers.
-- Realtime also requires those headers and verifies trusted devices in the DB.
+- Realtime requires a device credential in staging and production; it accepts
+  those headers only in local and test environments.
 
 Recommended next action:
 
