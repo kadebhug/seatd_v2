@@ -39,6 +39,7 @@ const integrationMappingEndpoint = '/v1/integrations/{id}/mappings/{mappingId}';
 const integrationWebhooksEndpoint = '/v1/integrations/{id}/webhooks';
 const integrationWebhookReplayEndpoint = '/v1/integrations/{id}/webhooks/{webhookId}/replay';
 const integrationDiscrepanciesEndpoint = '/v1/integrations/{id}/discrepancies';
+const integrationDiscrepancyResolveEndpoint = '/v1/integrations/{id}/discrepancies/{discrepancyId}/resolve';
 const integrationReconcileEndpoint = '/v1/integrations/{id}/reconcile';
 const integrationWebhookEndpoint = '/v1/integrations/{vendor}/webhooks';
 const membershipsEndpoint = '/v1/memberships';

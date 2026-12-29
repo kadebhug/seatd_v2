@@ -209,10 +209,10 @@ SELECT count(*)
 FROM integration_webhook_inbox
 WHERE processing_state = 'failed'
 `),
-		dbGauge("integration_discrepancies_open_total", "Open integration reconciliation discrepancies.", m, pool, `
+		dbGauge("integration_discrepancies_open_total", "Integration discrepancies waiting for operator review.", m, pool, `
 SELECT count(*)
 FROM integration_discrepancies
-WHERE resolution_state <> 'resolved'
+WHERE resolution_state = 'review_required'
 `),
 		dbGauge("analytics_rebuild_runs_failed_total", "Analytics rebuild runs that failed in the last 24 hours.", m, pool, `
 SELECT count(*)

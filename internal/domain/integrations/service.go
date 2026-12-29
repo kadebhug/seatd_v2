@@ -43,6 +43,10 @@ const (
 	ResolutionAutoCorrected = "auto_corrected"
 	ResolutionReview        = "review_required"
 	ResolutionIgnored       = "ignored"
+	ResolutionResolved      = "resolved"
+
+	// ResolvedBySystem marks conflicts that ended without an operator.
+	ResolvedBySystem = "system:conflict_ended"
 )
 
 var (
@@ -136,6 +140,9 @@ type Discrepancy struct {
 	ResolutionState string          `json:"resolutionState"`
 	Details         json.RawMessage `json:"details"`
 	CreatedAt       time.Time       `json:"createdAt"`
+	LastSeenAt      time.Time       `json:"lastSeenAt"`
+	ResolvedAt      *time.Time      `json:"resolvedAt,omitempty"`
+	ResolvedBy      *string         `json:"resolvedBy,omitempty"`
 }
 
 type ReconciliationRun struct {
@@ -310,11 +317,10 @@ func (s *Service) ListDiscrepancies(ctx context.Context, actor TenantActor, conn
 			return err
 		}
 		rows, err := tx.Query(ctx, `
-SELECT id, connection_id, reconciliation_run_id, mapping_id, table_id, external_table_id,
-       discrepancy_type, seatd_state, external_state, resolution_state, details, created_at
+SELECT `+discrepancyColumns+`
 FROM integration_discrepancies
 WHERE organisation_id = $1 AND location_id = $2 AND connection_id = $3
-ORDER BY created_at DESC
+ORDER BY (resolution_state = 'review_required') DESC, last_seen_at DESC, created_at DESC
 LIMIT 100
 `, actor.OrganisationID, actor.LocationID, connectionID)
 		if err != nil {
@@ -331,6 +337,50 @@ LIMIT 100
 		return rows.Err()
 	})
 	return discrepancies, err
+}
+
+// ResolveDiscrepancy marks a discrepancy as reviewed. It does not change the
+// table. The entry stays resolved until the conflict changes or the POS sends a
+// new event for it. Resolving an already resolved entry returns it unchanged.
+func (s *Service) ResolveDiscrepancy(ctx context.Context, actor TenantActor, connectionID, discrepancyID uuid.UUID) (Discrepancy, error) {
+	if err := actor.validate(true); err != nil || connectionID == uuid.Nil || discrepancyID == uuid.Nil {
+		return Discrepancy{}, ErrValidation
+	}
+	var discrepancy Discrepancy
+	err := s.inTenantTx(ctx, actor, func(tx pgx.Tx, q *db.Queries) error {
+		if err := requireLocationPermission(ctx, q, actor, identity.PermissionIntegrationsManage); err != nil {
+			return err
+		}
+		var err error
+		discrepancy, err = scanDiscrepancy(tx.QueryRow(ctx, `
+UPDATE integration_discrepancies
+SET resolution_state = 'resolved',
+    resolved_at = now(),
+    resolved_by = $5,
+    updated_at = now()
+WHERE id = $1 AND organisation_id = $2 AND location_id = $3 AND connection_id = $4
+  AND resolution_state = 'review_required'
+RETURNING `+discrepancyColumns, discrepancyID, actor.OrganisationID, actor.LocationID, connectionID, actor.ActorRef))
+		if !errors.Is(err, pgx.ErrNoRows) {
+			return err
+		}
+		discrepancy, err = scanDiscrepancy(tx.QueryRow(ctx, `
+SELECT `+discrepancyColumns+`
+FROM integration_discrepancies
+WHERE id = $1 AND organisation_id = $2 AND location_id = $3 AND connection_id = $4
+`, discrepancyID, actor.OrganisationID, actor.LocationID, connectionID))
+		if errors.Is(err, pgx.ErrNoRows) {
+			return ErrNotFound
+		}
+		if err == nil && discrepancy.ResolutionState != ResolutionResolved {
+			return ErrValidation
+		}
+		return err
+	})
+	if err != nil {
+		return Discrepancy{}, err
+	}
+	return discrepancy, nil
 }
 
 func (s *Service) Health(ctx context.Context, actor TenantActor, connectionID uuid.UUID) (Health, error) {
@@ -557,7 +607,7 @@ func (s *Service) reconcileTableState(ctx context.Context, connection Connection
 		return "", false, false, err
 	}
 	if mapping.TableID == nil || mapping.Status != MappingMapped {
-		_, err := s.recordDiscrepancy(ctx, connection, runID, mapping, nil, state.ExternalTableID, "unmapped_table", nil, &state.Status, ResolutionReview, nil)
+		err := s.raiseDiscrepancy(ctx, connection, runID, mapping, nil, state.ExternalTableID, "unmapped_table", nil, &state.Status, nil, false)
 		observability.RecordSpanError(span, err)
 		return ResolutionReview, true, false, err
 	}
@@ -567,27 +617,31 @@ func (s *Service) reconcileTableState(ctx context.Context, connection Connection
 		return "", false, false, err
 	}
 	if current.Status == state.Status {
-		return ResolutionIgnored, false, false, nil
+		err := s.endDiscrepancy(ctx, connection, state.ExternalTableID)
+		observability.RecordSpanError(span, err)
+		return ResolutionIgnored, false, false, err
 	}
 	hasAssists, err := s.hasActiveAssists(ctx, connection, *mapping.TableID)
 	if err != nil {
 		observability.RecordSpanError(span, err)
 		return "", false, false, err
 	}
-	resolution := ResolutionAutoCorrected
-	discrepancyType := "occupancy_mismatch"
 	if hasAssists {
-		resolution = ResolutionReview
-		discrepancyType = "ambiguous_conflict"
-	}
-	_, err = s.recordDiscrepancy(ctx, connection, runID, mapping, mapping.TableID, state.ExternalTableID, discrepancyType, &current.Status, &state.Status, resolution, nil)
-	if err != nil || resolution != ResolutionAutoCorrected {
+		err := s.raiseDiscrepancy(ctx, connection, runID, mapping, mapping.TableID, state.ExternalTableID, "ambiguous_conflict", &current.Status, &state.Status, nil, false)
 		observability.RecordSpanError(span, err)
-		return resolution, true, false, err
+		return ResolutionReview, true, false, err
 	}
-	err = s.applyTableState(ctx, connection, *mapping.TableID, current.Version, state.Status, nil)
+	if err := s.recordAutoCorrection(ctx, connection, runID, mapping, state.ExternalTableID, current.Status, state.Status); err != nil {
+		observability.RecordSpanError(span, err)
+		return ResolutionAutoCorrected, true, false, err
+	}
+	if err := s.applyTableState(ctx, connection, *mapping.TableID, current.Version, state.Status, nil); err != nil {
+		observability.RecordSpanError(span, err)
+		return ResolutionAutoCorrected, true, false, err
+	}
+	err = s.endDiscrepancy(ctx, connection, state.ExternalTableID)
 	observability.RecordSpanError(span, err)
-	return resolution, true, err == nil, err
+	return ResolutionAutoCorrected, true, true, err
 }
 
 func (s *Service) applyWebhookFact(ctx context.Context, connection Connection, fact WebhookFact) error {
@@ -613,7 +667,9 @@ func (s *Service) applyWebhookFact(ctx context.Context, connection Connection, f
 		return err
 	}
 	if current.Status == fact.Status {
-		return nil
+		err := s.endDiscrepancy(ctx, connection, fact.ExternalTableID)
+		observability.RecordSpanError(span, err)
+		return err
 	}
 	hasAssists, err := s.hasActiveAssists(ctx, connection, *mapping.TableID)
 	if err != nil {
@@ -627,7 +683,11 @@ func (s *Service) applyWebhookFact(ctx context.Context, connection Connection, f
 		}
 		return errHeldForReview
 	}
-	err = s.applyTableState(ctx, connection, *mapping.TableID, current.Version, fact.Status, fact.PartySize)
+	if err := s.applyTableState(ctx, connection, *mapping.TableID, current.Version, fact.Status, fact.PartySize); err != nil {
+		observability.RecordSpanError(span, err)
+		return err
+	}
+	err = s.endDiscrepancy(ctx, connection, fact.ExternalTableID)
 	observability.RecordSpanError(span, err)
 	return err
 }
@@ -647,7 +707,7 @@ func (s *Service) recordWebhookConflict(ctx context.Context, connection Connecti
 	if err != nil {
 		return fmt.Errorf("creating webhook conflict run: %w", err)
 	}
-	if _, err := s.recordDiscrepancy(ctx, connection, run.ID, mapping, mapping.TableID, fact.ExternalTableID, "ambiguous_conflict", &current.Status, &fact.Status, ResolutionReview, details); err != nil {
+	if err := s.raiseDiscrepancy(ctx, connection, run.ID, mapping, mapping.TableID, fact.ExternalTableID, "ambiguous_conflict", &current.Status, &fact.Status, details, true); err != nil {
 		_, finishErr := s.finishRun(ctx, run.ID, "failed", 1, 0, 0, err.Error())
 		return errors.Join(fmt.Errorf("recording webhook conflict: %w", err), finishErr)
 	}
@@ -885,12 +945,18 @@ func scanWebhook(row rowScanner) (Webhook, error) {
 	return webhook, nil
 }
 
+const discrepancyColumns = `id, connection_id, reconciliation_run_id, mapping_id, table_id, external_table_id,
+       discrepancy_type, seatd_state, external_state, resolution_state, details, created_at,
+       last_seen_at, resolved_at, resolved_by`
+
 func scanDiscrepancy(row rowScanner) (Discrepancy, error) {
 	var discrepancy Discrepancy
 	var mappingID uuid.NullUUID
 	var tableID uuid.NullUUID
 	var seatdState pgtype.Text
 	var externalState pgtype.Text
+	var resolvedAt pgtype.Timestamptz
+	var resolvedBy pgtype.Text
 	if err := row.Scan(
 		&discrepancy.ID,
 		&discrepancy.ConnectionID,
@@ -904,6 +970,9 @@ func scanDiscrepancy(row rowScanner) (Discrepancy, error) {
 		&discrepancy.ResolutionState,
 		&discrepancy.Details,
 		&discrepancy.CreatedAt,
+		&discrepancy.LastSeenAt,
+		&resolvedAt,
+		&resolvedBy,
 	); err != nil {
 		return Discrepancy{}, err
 	}
@@ -915,6 +984,8 @@ func scanDiscrepancy(row rowScanner) (Discrepancy, error) {
 	}
 	discrepancy.SeatdState = textPtr(seatdState)
 	discrepancy.ExternalState = textPtr(externalState)
+	discrepancy.ResolvedAt = timePtr(resolvedAt)
+	discrepancy.ResolvedBy = textPtr(resolvedBy)
 	return discrepancy, nil
 }
 
@@ -1245,7 +1316,30 @@ WHERE id = $1
 	return s.scanRun(ctx, run.ID)
 }
 
-func (s *Service) recordDiscrepancy(
+// recordAutoCorrection keeps a history row for a mismatch Seatd corrects itself.
+func (s *Service) recordAutoCorrection(ctx context.Context, connection Connection, runID uuid.UUID, mapping Mapping, externalTableID, seatdState, externalState string) error {
+	return s.inAdminTx(ctx, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `
+INSERT INTO integration_discrepancies (
+    organisation_id, location_id, connection_id, reconciliation_run_id, mapping_id, table_id,
+    external_table_id, discrepancy_type, seatd_state, external_state, resolution_state
+) VALUES ($1, $2, $3, $4, $5, $6, $7, 'occupancy_mismatch', $8, $9, 'auto_corrected')
+`, connection.OrganisationID, connection.LocationID, connection.ID, runID, mapping.ID, mapping.TableID, externalTableID, seatdState, externalState); err != nil {
+			return fmt.Errorf("recording integration auto-correction: %w", err)
+		}
+		return nil
+	})
+}
+
+// unchangedConflict is true when raiseDiscrepancy sees the conflict it already stored.
+const unchangedConflict = `(d.discrepancy_type, d.seatd_state, d.external_state, d.table_id)
+        IS NOT DISTINCT FROM (EXCLUDED.discrepancy_type, EXCLUDED.seatd_state, EXCLUDED.external_state, EXCLUDED.table_id)`
+
+// raiseDiscrepancy records a conflict that needs review. An external table has
+// one entry while its conflict lasts, so later sightings update that entry. An
+// entry an operator resolved stays resolved if the conflict is unchanged, unless
+// reopen says this sighting is new information from the POS.
+func (s *Service) raiseDiscrepancy(
 	ctx context.Context,
 	connection Connection,
 	runID uuid.UUID,
@@ -1255,27 +1349,55 @@ func (s *Service) recordDiscrepancy(
 	discrepancyType string,
 	seatdState *string,
 	externalState *string,
-	resolution string,
 	details json.RawMessage,
-) (Discrepancy, error) {
-	if len(details) == 0 {
-		details = []byte(`{}`)
-	}
-	var discrepancy Discrepancy
-	err := s.inAdminTx(ctx, func(tx pgx.Tx) error {
-		row := tx.QueryRow(ctx, `
-INSERT INTO integration_discrepancies (
+	reopen bool,
+) error {
+	return s.inAdminTx(ctx, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `
+INSERT INTO integration_discrepancies AS d (
     organisation_id, location_id, connection_id, reconciliation_run_id, mapping_id, table_id,
     external_table_id, discrepancy_type, seatd_state, external_state, resolution_state, details
-) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
-RETURNING id, connection_id, reconciliation_run_id, mapping_id, table_id, external_table_id,
-          discrepancy_type, seatd_state, external_state, resolution_state, details, created_at
-`, connection.OrganisationID, connection.LocationID, connection.ID, runID, mapping.ID, tableID, externalTableID, discrepancyType, nullableText(seatdState), nullableText(externalState), resolution, details)
-		var err error
-		discrepancy, err = scanDiscrepancy(row)
-		return err
+) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, 'review_required', COALESCE($11::jsonb, '{}'::jsonb))
+ON CONFLICT (connection_id, external_table_id)
+    WHERE ended_at IS NULL AND resolution_state IN ('review_required', 'resolved')
+DO UPDATE
+SET reconciliation_run_id = EXCLUDED.reconciliation_run_id,
+    mapping_id = EXCLUDED.mapping_id,
+    table_id = EXCLUDED.table_id,
+    discrepancy_type = EXCLUDED.discrepancy_type,
+    seatd_state = EXCLUDED.seatd_state,
+    external_state = EXCLUDED.external_state,
+    details = COALESCE($11::jsonb, CASE WHEN `+unchangedConflict+` THEN d.details ELSE EXCLUDED.details END),
+    resolution_state = CASE WHEN `+unchangedConflict+` AND NOT $12::boolean THEN d.resolution_state ELSE 'review_required' END,
+    resolved_at = CASE WHEN `+unchangedConflict+` AND NOT $12::boolean THEN d.resolved_at END,
+    resolved_by = CASE WHEN `+unchangedConflict+` AND NOT $12::boolean THEN d.resolved_by END,
+    last_seen_at = now(),
+    updated_at = now()
+`, connection.OrganisationID, connection.LocationID, connection.ID, runID, mapping.ID, tableID, externalTableID, discrepancyType, nullableText(seatdState), nullableText(externalState), details, reopen); err != nil {
+			return fmt.Errorf("raising integration discrepancy: %w", err)
+		}
+		return nil
 	})
-	return discrepancy, err
+}
+
+// endDiscrepancy closes the ongoing entry for an external table once Seatd and
+// the POS agree. If an operator already resolved it, their resolution is kept.
+func (s *Service) endDiscrepancy(ctx context.Context, connection Connection, externalTableID string) error {
+	return s.inAdminTx(ctx, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `
+UPDATE integration_discrepancies
+SET resolution_state = 'resolved',
+    resolved_at = COALESCE(resolved_at, now()),
+    resolved_by = COALESCE(resolved_by, $3),
+    ended_at = now(),
+    updated_at = now()
+WHERE connection_id = $1 AND external_table_id = $2
+  AND ended_at IS NULL AND resolution_state IN ('review_required', 'resolved')
+`, connection.ID, externalTableID, ResolvedBySystem); err != nil {
+			return fmt.Errorf("ending integration discrepancy: %w", err)
+		}
+		return nil
+	})
 }
 
 type ReferencePOSAdapter struct{}

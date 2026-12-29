@@ -2263,6 +2263,43 @@
         }
       }
     },
+    "/v1/integrations/{id}/discrepancies/{discrepancyId}/resolve": {
+      "post": {
+        "summary": "Resolve integration discrepancy",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "discrepancyId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Resolved discrepancy",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/IntegrationDiscrepancy"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/v1/integrations/{id}/reconcile": {
       "post": {
         "summary": "Trigger integration reconciliation",
@@ -6365,7 +6402,8 @@
           "type",
           "resolutionState",
           "details",
-          "createdAt"
+          "createdAt",
+          "lastSeenAt"
         ],
         "properties": {
           "id": {
@@ -6409,6 +6447,17 @@
           "createdAt": {
             "type": "string",
             "format": "date-time"
+          },
+          "lastSeenAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "resolvedAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "resolvedBy": {
+            "type": "string"
           }
         }
       },

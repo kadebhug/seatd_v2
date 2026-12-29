@@ -17,6 +17,9 @@ Seatd integrations translate vendor records into canonical Seatd operations. Cor
 ## Auto-Correction
 
 - Safe auto-correction is limited to mapped table occupancy mismatches with no active pending or acknowledged assist.
+- A conflict keeps one discrepancy for each external table while it lasts. Later sightings update `lastSeenAt` instead of adding entries.
+- An operator with `integrations.manage` can resolve a discrepancy. That records the review and does not change the table. Reconciliation leaves it resolved while the conflict is unchanged; a different conflict or a new POS event for the table opens it again.
+- When Seatd and the POS agree again, Seatd closes the discrepancy itself and keeps it in the list.
 - Unmapped tables, invalid webhooks, vendor outages, and ambiguous conflicts stay visible in integration health surfaces.
 
 ## Reference POS

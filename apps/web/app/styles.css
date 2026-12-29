@@ -1864,7 +1864,11 @@ html {
 }
 
 .discrepancy-row {
-  grid-template-columns: minmax(0, 1fr) 150px 150px;
+  grid-template-columns: minmax(0, 1fr) 150px 170px 100px;
+}
+
+.discrepancy-row small {
+  white-space: normal;
 }
 
 .form {
