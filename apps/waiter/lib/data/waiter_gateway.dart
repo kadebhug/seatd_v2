@@ -324,7 +324,7 @@ class DemoWaiterGateway implements WaiterGateway {
           status: 'pending',
           requestedAt: '2026-08-30T10:30:00Z',
           version: 1,
-          note: 'Water',
+          actionKey: 'request_water',
         ),
       ],
     );

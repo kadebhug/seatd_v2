@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 
+import 'data/assist_alerter.dart';
 import 'data/local_waiter_store.dart';
 import 'data/waiter_session_store.dart';
 import 'data/waiter_gateway.dart';
@@ -28,6 +29,7 @@ void main() {
       sessionStore: demoMode
           ? MemoryWaiterSessionStore(session: demoWaiterSession)
           : const SecureWaiterSessionStore(),
+      alerter: DeviceAssistAlerter(),
     ),
   );
 }
@@ -61,17 +63,23 @@ class SeatdWaiterApp extends StatelessWidget {
     super.key,
     required this.gateway,
     required this.sessionStore,
+    required this.alerter,
   });
 
   final WaiterGateway gateway;
   final WaiterSessionStore sessionStore;
+  final AssistAlerter alerter;
 
   @override
   Widget build(BuildContext context) {
     return MaterialApp(
       title: 'Seatd Waiter',
       theme: buildWaiterTheme(),
-      home: WaiterAppShell(gateway: gateway, sessionStore: sessionStore),
+      home: WaiterAppShell(
+        gateway: gateway,
+        sessionStore: sessionStore,
+        alerter: alerter,
+      ),
     );
   }
 }
@@ -81,10 +89,12 @@ class WaiterAppShell extends StatefulWidget {
     super.key,
     required this.gateway,
     required this.sessionStore,
+    required this.alerter,
   });
 
   final WaiterGateway gateway;
   final WaiterSessionStore sessionStore;
+  final AssistAlerter alerter;
 
   @override
   State<WaiterAppShell> createState() => _WaiterAppShellState();
@@ -173,6 +183,7 @@ class _WaiterAppShellState extends State<WaiterAppShell> {
         session: session,
         sessionStore: widget.sessionStore,
         onAuthExpired: _markAuthExpired,
+        alerter: widget.alerter,
       ),
       onForgetDevice: _forgetDevice,
     );

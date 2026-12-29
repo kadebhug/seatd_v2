@@ -87,6 +87,25 @@ func TestRealtimeAuthorization(t *testing.T) {
 		assertSnapshotLocation(t, production, header, fixture.locationID)
 	})
 
+	t.Run("snapshot says what the guest asked for", func(t *testing.T) {
+		createGuestAssist(t, ctx, pool, fixture, "request_bill")
+		status, body := get(t, production, "/v1/sync/location-snapshot", withCredential(fixture.device.Secret))
+		if status != http.StatusOK {
+			t.Fatalf("snapshot status = %d, want 200; body: %s", status, body)
+		}
+		var snapshot struct {
+			Assists []struct {
+				ActionKey string `json:"actionKey"`
+			} `json:"assists"`
+		}
+		if err := json.Unmarshal(body, &snapshot); err != nil {
+			t.Fatalf("decode snapshot: %v", err)
+		}
+		if len(snapshot.Assists) != 1 || snapshot.Assists[0].ActionKey != "request_bill" {
+			t.Fatalf("snapshot assists = %+v, want one request_bill", snapshot.Assists)
+		}
+	})
+
 	t.Run("credential decides the location, not the headers", func(t *testing.T) {
 		header := withCredential(fixture.device.Secret)
 		header.Set(headerLocationID, fixture.otherLocationID.String())
@@ -222,6 +241,35 @@ func assertWebSocketDelivery(t *testing.T, ctx context.Context, server *httptest
 	}
 	if message.EventID != event.ID.String() {
 		t.Fatalf("event ID = %s, want %s", message.EventID, event.ID)
+	}
+}
+
+// createGuestAssist opens a request the way the guest QR flow stores it: the
+// chosen action is set and the note is empty.
+func createGuestAssist(t *testing.T, ctx context.Context, pool *pgxpool.Pool, fixture authFixture, actionKey string) {
+	t.Helper()
+	err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, "SELECT set_config('seatd.platform_admin', 'true', true)"); err != nil {
+			return err
+		}
+		_, err := tx.Exec(ctx, `
+WITH floor AS (
+  INSERT INTO floors (organisation_id, location_id, slug, name)
+  VALUES ($1, $2, 'ground', 'Ground') RETURNING id
+), zone AS (
+  INSERT INTO zones (organisation_id, location_id, floor_id, name)
+  SELECT $1, $2, id, 'Main' FROM floor RETURNING id, floor_id
+), new_table AS (
+  INSERT INTO tables (organisation_id, location_id, floor_id, zone_id, label, capacity_label, shape, geometry)
+  SELECT $1, $2, floor_id, id, 'T1', '4', 'square', '{}' FROM zone RETURNING id
+)
+INSERT INTO assist_requests (organisation_id, location_id, table_id, source, action_key)
+SELECT $1, $2, id, 'guest_qr', $3 FROM new_table
+`, fixture.organisationID, fixture.locationID, actionKey)
+		return err
+	})
+	if err != nil {
+		t.Fatalf("create guest assist: %v", err)
 	}
 }
 

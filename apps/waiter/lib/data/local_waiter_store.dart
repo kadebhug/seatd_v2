@@ -176,6 +176,7 @@ class LocalWaiterStore {
                   requestedAt: assist.requestedAt,
                   version: assist.version,
                   note: assist.note,
+                  actionKey: assist.actionKey,
                 )
               : current,
         )
@@ -422,14 +423,21 @@ class LocalWaiterStore {
     if (status == null || tableId == null) {
       return false;
     }
+    // Only the first event says what was asked for and when, so later status
+    // changes keep those details from the request already on screen.
+    final known = _state.assists
+        .where((item) => item.id == message.entityId)
+        .firstOrNull;
     final assist = Assist(
       id: message.entityId,
       tableId: tableId,
-      tableSessionId: message.data['tableSessionId'] as String?,
+      tableSessionId:
+          message.data['tableSessionId'] as String? ?? known?.tableSessionId,
       status: status,
-      requestedAt: message.occurredAt,
+      requestedAt: known?.requestedAt ?? message.occurredAt,
       version: message.version ?? 1,
-      note: message.data['note'] as String?,
+      note: message.data['note'] as String? ?? known?.note,
+      actionKey: message.data['actionKey'] as String? ?? known?.actionKey,
     );
     _mergeAssist(assist);
     return true;

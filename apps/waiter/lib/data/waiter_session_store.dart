@@ -161,4 +161,5 @@ Map<String, Object?> _assistToJson(Assist assist) => {
   'requestedAt': assist.requestedAt,
   'version': assist.version,
   if (assist.note != null) 'note': assist.note,
+  if (assist.actionKey != null) 'actionKey': assist.actionKey,
 };
