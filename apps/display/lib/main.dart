@@ -7,6 +7,13 @@ import 'package:http/http.dart' as http;
 import 'package:seatd_client/seatd_client.dart';
 
 const displayAppVersion = '0.1.0';
+
+/// How often a paired display asks for a new snapshot.
+const syncInterval = Duration(seconds: 30);
+
+/// Data older than this is never shown as live: three missed syncs in a row.
+const staleAfter = Duration(seconds: 90);
+
 const demoOrganisationId = '11111111-1111-1111-1111-111111111111';
 const demoLocationId = '22222222-2222-2222-2222-222222222222';
 
@@ -23,10 +30,12 @@ class SeatdDisplayApp extends StatelessWidget {
     super.key,
     required this.gateway,
     required this.store,
+    this.now = DateTime.now,
   });
 
   final DisplayGateway gateway;
   final DisplayStore store;
+  final DateTime Function() now;
 
   @override
   Widget build(BuildContext context) {
@@ -36,16 +45,22 @@ class SeatdDisplayApp extends StatelessWidget {
         colorScheme: ColorScheme.fromSeed(seedColor: const Color(0xff1f6f55)),
         scaffoldBackgroundColor: const Color(0xfff4f5f2),
       ),
-      home: DisplayScreen(gateway: gateway, store: store),
+      home: DisplayScreen(gateway: gateway, store: store, now: now),
     );
   }
 }
 
 class DisplayScreen extends StatefulWidget {
-  const DisplayScreen({super.key, required this.gateway, required this.store});
+  const DisplayScreen({
+    super.key,
+    required this.gateway,
+    required this.store,
+    this.now = DateTime.now,
+  });
 
   final DisplayGateway gateway;
   final DisplayStore store;
+  final DateTime Function() now;
 
   @override
   State<DisplayScreen> createState() => _DisplayScreenState();
@@ -55,12 +70,11 @@ class _DisplayScreenState extends State<DisplayScreen> {
   final _codeController = TextEditingController();
   Timer? _timer;
   String? _credential;
-  LocationSnapshotResponse? _snapshot;
+  CachedSnapshot? _cached;
   bool _isOnline = false;
   bool _isPairing = false;
   bool _isSyncing = false;
   String? _message;
-  DateTime? _lastSync;
 
   @override
   void initState() {
@@ -77,21 +91,26 @@ class _DisplayScreenState extends State<DisplayScreen> {
 
   Future<void> _restore() async {
     final credential = await widget.store.readCredential();
-    final snapshot = await widget.store.readSnapshot();
+    final cached = await widget.store.readSnapshot();
     if (!mounted) {
       return;
     }
     setState(() {
       _credential = credential;
-      _snapshot = snapshot;
-      _lastSync = snapshot == null ? null : DateTime.now();
+      _cached = cached;
     });
     if (credential != null) {
+      _startTimer();
       await _sync();
-      _timer = Timer.periodic(const Duration(seconds: 30), (_) {
-        unawaited(_sync());
-      });
     }
+  }
+
+  void _startTimer() {
+    _timer ??= Timer.periodic(syncInterval, (_) {
+      // Rebuild even if a sync is still waiting, so ageing data turns stale.
+      setState(() {});
+      unawaited(_sync());
+    });
   }
 
   Future<void> _pair() async {
@@ -106,10 +125,8 @@ class _DisplayScreenState extends State<DisplayScreen> {
         _credential = result.credential;
         _isOnline = true;
       });
+      _startTimer();
       await _sync();
-      _timer ??= Timer.periodic(const Duration(seconds: 30), (_) {
-        unawaited(_sync());
-      });
     } catch (_) {
       setState(() {
         _message = 'Pairing failed';
@@ -134,11 +151,14 @@ class _DisplayScreenState extends State<DisplayScreen> {
     try {
       await widget.gateway.heartbeat(credential);
       final snapshot = await widget.gateway.loadSnapshot(credential);
-      await widget.store.writeSnapshot(snapshot);
+      final cached = CachedSnapshot(
+        snapshot: snapshot,
+        receivedAt: widget.now(),
+      );
+      await widget.store.writeSnapshot(cached);
       setState(() {
-        _snapshot = snapshot;
+        _cached = cached;
         _isOnline = true;
-        _lastSync = DateTime.now();
         _message = null;
       });
     } catch (_) {
@@ -165,15 +185,55 @@ class _DisplayScreenState extends State<DisplayScreen> {
         onPair: _pair,
       );
     }
+    final now = widget.now();
+    final receivedAt = _cached?.receivedAt;
+    final freshness = !_isOnline
+        ? DisplayFreshness.offline
+        : _cached != null && isStale(receivedAt, now)
+        ? DisplayFreshness.stale
+        : DisplayFreshness.live;
     return LiveDisplayView(
-      snapshot: _snapshot,
-      isOnline: _isOnline,
+      snapshot: _cached?.snapshot,
+      freshness: freshness,
       isSyncing: _isSyncing,
-      lastSync: _lastSync,
-      message: _message,
+      updatedLabel: _cached == null
+          ? 'No sync yet'
+          : updatedLabel(receivedAt, now),
+      message: freshness == DisplayFreshness.stale
+          ? 'Not updating: showing last known data'
+          : _message,
       onRefresh: _sync,
     );
   }
+}
+
+enum DisplayFreshness {
+  live('Live'),
+  stale('Stale'),
+  offline('Offline');
+
+  const DisplayFreshness(this.label);
+
+  final String label;
+}
+
+/// Whether data received at [receivedAt] is too old to be shown as live.
+///
+/// An unknown time counts as stale. So does one well in the future, which means
+/// the device clock has moved and the real age can't be known.
+bool isStale(DateTime? receivedAt, DateTime now) =>
+    receivedAt == null || now.difference(receivedAt).abs() >= staleAfter;
+
+/// Describes when data was received, with the date unless that was today.
+String updatedLabel(DateTime? receivedAt, DateTime now) {
+  if (receivedAt == null) {
+    return 'Update time unknown';
+  }
+  final received = receivedAt.toLocal().toIso8601String();
+  final date = received.substring(0, 10);
+  final time = received.substring(11, 16);
+  final today = now.toLocal().toIso8601String().substring(0, 10);
+  return date == today ? 'Updated $time' : 'Updated $date $time';
 }
 
 class PairingView extends StatelessWidget {
@@ -240,17 +300,17 @@ class LiveDisplayView extends StatelessWidget {
   const LiveDisplayView({
     super.key,
     required this.snapshot,
-    required this.isOnline,
+    required this.freshness,
     required this.isSyncing,
-    required this.lastSync,
+    required this.updatedLabel,
     required this.message,
     required this.onRefresh,
   });
 
   final LocationSnapshotResponse? snapshot;
-  final bool isOnline;
+  final DisplayFreshness freshness;
   final bool isSyncing;
-  final DateTime? lastSync;
+  final String updatedLabel;
   final String? message;
   final VoidCallback onRefresh;
 
@@ -271,9 +331,9 @@ class LiveDisplayView extends StatelessWidget {
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
                   DisplayHeader(
-                    isOnline: isOnline,
+                    freshness: freshness,
                     isSyncing: isSyncing,
-                    lastSync: lastSync,
+                    updatedLabel: updatedLabel,
                     onRefresh: onRefresh,
                   ),
                   if (message != null) OfflineBanner(message: message!),
@@ -294,15 +354,15 @@ class LiveDisplayView extends StatelessWidget {
 class DisplayHeader extends StatelessWidget {
   const DisplayHeader({
     super.key,
-    required this.isOnline,
+    required this.freshness,
     required this.isSyncing,
-    required this.lastSync,
+    required this.updatedLabel,
     required this.onRefresh,
   });
 
-  final bool isOnline;
+  final DisplayFreshness freshness;
   final bool isSyncing;
-  final DateTime? lastSync;
+  final String updatedLabel;
   final VoidCallback onRefresh;
 
   @override
@@ -318,9 +378,9 @@ class DisplayHeader extends StatelessWidget {
                 style: Theme.of(context).textTheme.headlineSmall,
               ),
               Text(
-                isOnline ? 'Live' : 'Offline',
+                freshness.label,
                 style: TextStyle(
-                  color: isOnline
+                  color: freshness == DisplayFreshness.live
                       ? const Color(0xff1f6f55)
                       : const Color(0xff8f4a12),
                 ),
@@ -328,11 +388,7 @@ class DisplayHeader extends StatelessWidget {
             ],
           ),
         ),
-        Text(
-          lastSync == null
-              ? 'No sync yet'
-              : 'Updated ${lastSync!.toLocal().toIso8601String().substring(11, 16)}',
-        ),
+        Text(updatedLabel),
         const SizedBox(width: 12),
         IconButton(
           onPressed: isSyncing ? null : onRefresh,
@@ -662,11 +718,21 @@ class DemoDisplayGateway implements DisplayGateway {
   );
 }
 
+/// A snapshot together with when this display received it from the API.
+class CachedSnapshot {
+  const CachedSnapshot({required this.snapshot, required this.receivedAt});
+
+  final LocationSnapshotResponse snapshot;
+
+  /// Null when the data was saved by a version that did not record the time.
+  final DateTime? receivedAt;
+}
+
 abstract class DisplayStore {
   Future<String?> readCredential();
   Future<void> writeCredential(String credential);
-  Future<LocationSnapshotResponse?> readSnapshot();
-  Future<void> writeSnapshot(LocationSnapshotResponse snapshot);
+  Future<CachedSnapshot?> readSnapshot();
+  Future<void> writeSnapshot(CachedSnapshot cached);
 }
 
 class SecureDisplayStore implements DisplayStore {
@@ -684,28 +750,33 @@ class SecureDisplayStore implements DisplayStore {
       _storage.write(key: _credentialKey, value: credential);
 
   @override
-  Future<LocationSnapshotResponse?> readSnapshot() async {
+  Future<CachedSnapshot?> readSnapshot() async {
     final encoded = await _storage.read(key: _snapshotKey);
     if (encoded == null) {
       return null;
     }
-    return LocationSnapshotResponse.fromJson(
-      jsonDecode(encoded) as Map<String, Object?>,
+    final json = jsonDecode(encoded) as Map<String, Object?>;
+    return CachedSnapshot(
+      snapshot: LocationSnapshotResponse.fromJson(json),
+      receivedAt: DateTime.tryParse(json['receivedAt'] as String? ?? ''),
     );
   }
 
   @override
-  Future<void> writeSnapshot(LocationSnapshotResponse snapshot) =>
-      _storage.write(
-        key: _snapshotKey,
-        value: jsonEncode({
-          'organisationId': snapshot.organisationId,
-          'locationId': snapshot.locationId,
-          'cursor': snapshot.cursor,
-          'tables': snapshot.tables.map(_tableStateJson).toList(),
-          'assists': snapshot.assists.map(_assistJson).toList(),
-        }),
-      );
+  Future<void> writeSnapshot(CachedSnapshot cached) {
+    final snapshot = cached.snapshot;
+    return _storage.write(
+      key: _snapshotKey,
+      value: jsonEncode({
+        'organisationId': snapshot.organisationId,
+        'locationId': snapshot.locationId,
+        'cursor': snapshot.cursor,
+        'tables': snapshot.tables.map(_tableStateJson).toList(),
+        'assists': snapshot.assists.map(_assistJson).toList(),
+        'receivedAt': cached.receivedAt?.toUtc().toIso8601String(),
+      }),
+    );
+  }
 }
 
 Map<String, Object?> _tableStateJson(TableState state) => {
