@@ -19,6 +19,14 @@ Revoking a device marks the device revoked and revokes active credentials. A rev
 
 The display caches the last successful location snapshot locally. When network calls fail it keeps rendering that snapshot, marks the display offline, and continues retrying. It does not hide the stale state indicator.
 
+The time each snapshot was received is saved with it, so **Updated** keeps showing that original time after a restart, with the date if it was not today. The header shows:
+
+- **Live**: the last sync worked and the data is under 90 seconds old.
+- **Stale**: no sync has failed, but the data is 90 seconds old or more.
+- **Offline**: the last sync failed, or none has finished since the app started.
+
+Data saved by an app version that did not record the time shows **Update time unknown** until the next successful sync.
+
 ## Android Deployment Baseline
 
 Initial managed profile:

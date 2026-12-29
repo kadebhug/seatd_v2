@@ -12,7 +12,6 @@ Owner web - Analytics freshness/rebuild:
 - Alerting surface for projector lag
 
 Display app - kiosk hardening:
-- Stale snapshot age display
 - Real Android app identifiers + release signing config (still default/TODO)
 - Launch-on-boot / kiosk deployment instructions
 
