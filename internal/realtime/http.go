@@ -219,12 +219,17 @@ func (h *Handler) getMetrics(w http.ResponseWriter, _ *http.Request) {
 }
 
 func (h *Handler) authorizeRequest(w http.ResponseWriter, r *http.Request) (requestContext, bool) {
+	credential := bearerCredential(r)
+	if credential == "" && !allowsIdentityHeaders(h.cfg.Environment) {
+		writeError(w, http.StatusUnauthorized, "unauthorized", "a device credential is required", nil)
+		return requestContext{}, false
+	}
 	if h.pool == nil {
 		writeError(w, http.StatusServiceUnavailable, "database_unavailable", "database is unavailable", nil)
 		return requestContext{}, false
 	}
 	authHeader := strings.TrimSpace(r.Header.Get("Authorization"))
-	if credential := bearerCredential(r); credential != "" {
+	if credential != "" {
 		req, ok := h.authorizeBearerDevice(w, r, credential)
 		if !ok {
 			return requestContext{}, false
@@ -411,6 +416,13 @@ SELECT set_config('seatd.platform_admin', 'false', true),
 		return fmt.Errorf("committing transaction: %w", err)
 	}
 	return nil
+}
+
+// allowsIdentityHeaders reports whether callers may identify themselves with
+// X-Seatd-* headers alone. Those headers carry IDs, not secrets, so they prove
+// nothing about the caller and are only accepted in local and test environments.
+func allowsIdentityHeaders(env string) bool {
+	return env == app.EnvLocal || env == app.EnvTest
 }
 
 func bearerCredential(r *http.Request) string {
