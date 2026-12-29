@@ -352,6 +352,10 @@ type IntegrationDiscrepancy struct {
 	Details             []byte             `json:"details"`
 	CreatedAt           pgtype.Timestamptz `json:"created_at"`
 	UpdatedAt           pgtype.Timestamptz `json:"updated_at"`
+	LastSeenAt          pgtype.Timestamptz `json:"last_seen_at"`
+	ResolvedAt          pgtype.Timestamptz `json:"resolved_at"`
+	ResolvedBy          pgtype.Text        `json:"resolved_by"`
+	EndedAt             pgtype.Timestamptz `json:"ended_at"`
 }
 
 type IntegrationReconciliationRun struct {

@@ -120,6 +120,30 @@ export function IntegrationManager({
     }
   }
 
+  async function resolveDiscrepancy(item: IntegrationDiscrepancy) {
+    if (
+      !window.confirm(
+        "Mark this mismatch as resolved? This does not change the table.",
+      )
+    ) {
+      return;
+    }
+    setBusy(true);
+    setMessage(null);
+    try {
+      await fetchJSON<IntegrationDiscrepancy>(
+        `/api/owner/integrations/${selectedId}/discrepancies/${item.id}/resolve`,
+        { method: "POST" },
+      );
+      setMessage("Mismatch resolved.");
+      await refresh();
+    } catch (error) {
+      setMessage(error instanceof Error ? error.message : "Resolve failed.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
   async function reconcile() {
     if (
       !window.confirm(
@@ -292,13 +316,34 @@ export function IntegrationManager({
                         ? tableById.get(item.tableId)?.label
                         : item.externalTableId}
                     </strong>
-                    <small>{item.type}</small>
+                    <small>
+                      {discrepancyTypeLabels[item.type] ?? item.type}
+                    </small>
+                    <small>Last seen {formatDate(item.lastSeenAt)}</small>
                   </span>
                   <span>
                     {item.seatdState ?? "none"} {"->"}{" "}
                     {item.externalState ?? "none"}
                   </span>
-                  <span>{item.resolutionState}</span>
+                  <span>
+                    {resolutionLabel(item)}
+                    {item.resolvedAt ? (
+                      <small>{formatDate(item.resolvedAt)}</small>
+                    ) : null}
+                  </span>
+                  {item.resolutionState === "review_required" ? (
+                    <button
+                      aria-label={`Resolve mismatch for ${
+                        (item.tableId && tableById.get(item.tableId)?.label) ||
+                        item.externalTableId
+                      }`}
+                      disabled={busy}
+                      onClick={() => void resolveDiscrepancy(item)}
+                      type="button"
+                    >
+                      Resolve
+                    </button>
+                  ) : null}
                 </div>
               ))
             ) : (
@@ -309,6 +354,27 @@ export function IntegrationManager({
       </section>
     </section>
   );
+}
+
+const discrepancyTypeLabels: Record<string, string> = {
+  ambiguous_conflict: "Table has an open assist",
+  occupancy_mismatch: "Occupancy mismatch",
+  unmapped_table: "Unmapped table",
+};
+
+function resolutionLabel(item: IntegrationDiscrepancy) {
+  switch (item.resolutionState) {
+    case "review_required":
+      return "Needs review";
+    case "auto_corrected":
+      return "Corrected by Seatd";
+    case "resolved":
+      return item.resolvedBy?.startsWith("system:")
+        ? "Closed automatically"
+        : "Resolved";
+    default:
+      return item.resolutionState;
+  }
 }
 
 async function fetchJSON<T>(path: string, init?: RequestInit): Promise<T> {

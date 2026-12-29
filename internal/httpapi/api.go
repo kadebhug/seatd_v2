@@ -157,6 +157,7 @@ func NewHandler(cfg app.Config, logger *slog.Logger, pool *pgxpool.Pool, metrics
 	mux.HandleFunc("GET /v1/integrations/{id}/webhooks", api.listIntegrationWebhooks)
 	mux.HandleFunc("POST /v1/integrations/{id}/webhooks/{webhookId}/replay", api.replayIntegrationWebhook)
 	mux.HandleFunc("GET /v1/integrations/{id}/discrepancies", api.listIntegrationDiscrepancies)
+	mux.HandleFunc("POST /v1/integrations/{id}/discrepancies/{discrepancyId}/resolve", api.resolveIntegrationDiscrepancy)
 	mux.HandleFunc("POST /v1/integrations/{id}/reconcile", api.reconcileIntegration)
 	mux.HandleFunc("POST /v1/integrations/{vendor}/webhooks", api.receiveIntegrationWebhook)
 	mux.HandleFunc("GET /v1/memberships", api.listMemberships)

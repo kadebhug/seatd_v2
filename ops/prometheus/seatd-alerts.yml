@@ -128,12 +128,12 @@ groups:
           summary: "Seatd integration webhooks are failing"
           description: "Integration webhook processing has failed recently or failed inbox rows are present."
       - alert: SeatdIntegrationReconciliationDiscrepancies
-        expr: seatd_integration_reconciliation_discrepancies > 0 or seatd_integration_discrepancies_open_total > 0
+        expr: seatd_integration_discrepancies_open_total > 0
         for: 15m
         labels:
           severity: ticket
         annotations:
-          summary: "Seatd integration reconciliation found discrepancies"
+          summary: "Seatd integration mismatches need review"
           description: "Seatd and external integration state disagree and need review."
 
   - name: seatd-analytics

@@ -84,6 +84,7 @@ export const integrationMappingEndpoint = "/v1/integrations/{id}/mappings/{mappi
 export const integrationWebhooksEndpoint = "/v1/integrations/{id}/webhooks";
 export const integrationWebhookReplayEndpoint = "/v1/integrations/{id}/webhooks/{webhookId}/replay";
 export const integrationDiscrepanciesEndpoint = "/v1/integrations/{id}/discrepancies";
+export const integrationDiscrepancyResolveEndpoint = "/v1/integrations/{id}/discrepancies/{discrepancyId}/resolve";
 export const integrationReconcileEndpoint = "/v1/integrations/{id}/reconcile";
 export const integrationWebhookEndpoint = "/v1/integrations/{vendor}/webhooks";
 export const membershipsEndpoint = "/v1/memberships";
@@ -629,6 +630,9 @@ export interface IntegrationDiscrepancy {
   resolutionState: string;
   details: Record<string, unknown>;
   createdAt: string;
+  lastSeenAt: string;
+  resolvedAt?: string;
+  resolvedBy?: string;
 }
 
 export interface IntegrationReconciliationRun {

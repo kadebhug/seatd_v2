@@ -11,7 +11,7 @@ Use `ops/grafana/dashboards/seatd-operations-health.json`.
 ## Alerts
 
 - `SeatdIntegrationWebhookFailures`: webhook processing failed recently or failed inbox rows exist.
-- `SeatdIntegrationReconciliationDiscrepancies`: Seatd and external integration state disagree.
+- `SeatdIntegrationReconciliationDiscrepancies`: one or more mismatches need operator review. It clears once they are resolved or the two sides agree again.
 
 ## Webhook Failures
 
@@ -41,6 +41,10 @@ inbox row is returned and Seatd table state is not mutated a second time.
   `skipped`. Resolve the assist, then clear or occupy the table by hand, or replay
   the webhook if it still reflects the POS.
 - `unmapped_table` requires a table mapping before Seatd can apply external state.
+
+Use Resolve under Owner -> Integrations once a mismatch has been reviewed. It
+does not change the table. The entry reopens if the conflict changes or the POS
+sends a new event for that table.
 
 ## Reference POS Webhook
 

@@ -72,6 +72,9 @@ type integrationDiscrepancyDTO struct {
 	ResolutionState     string          `json:"resolutionState"`
 	Details             json.RawMessage `json:"details"`
 	CreatedAt           string          `json:"createdAt"`
+	LastSeenAt          string          `json:"lastSeenAt"`
+	ResolvedAt          *string         `json:"resolvedAt,omitempty"`
+	ResolvedBy          *string         `json:"resolvedBy,omitempty"`
 }
 
 type integrationRunDTO struct {
@@ -228,6 +231,23 @@ func (api *API) listIntegrationDiscrepancies(w http.ResponseWriter, r *http.Requ
 	writeJSON(w, http.StatusOK, map[string]any{"discrepancies": out})
 }
 
+func (api *API) resolveIntegrationDiscrepancy(w http.ResponseWriter, r *http.Request) {
+	ctx, id, ok := api.integrationInput(w, r)
+	if !ok {
+		return
+	}
+	discrepancyID, ok := pathUUID(w, r, "discrepancyId")
+	if !ok {
+		return
+	}
+	discrepancy, err := api.ints.ResolveDiscrepancy(r.Context(), integrationActor(ctx), id, discrepancyID)
+	if err != nil {
+		api.writeIntegrationError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, integrationDiscrepancyFromDomain(discrepancy))
+}
+
 func (api *API) reconcileIntegration(w http.ResponseWriter, r *http.Request) {
 	ctx, id, ok := api.integrationInput(w, r)
 	if !ok {
@@ -375,6 +395,9 @@ func integrationDiscrepancyFromDomain(discrepancy integrations.Discrepancy) inte
 		ResolutionState:     discrepancy.ResolutionState,
 		Details:             discrepancy.Details,
 		CreatedAt:           timeInstantString(discrepancy.CreatedAt),
+		LastSeenAt:          timeInstantString(discrepancy.LastSeenAt),
+		ResolvedAt:          timeValuePtr(discrepancy.ResolvedAt),
+		ResolvedBy:          discrepancy.ResolvedBy,
 	}
 }
 

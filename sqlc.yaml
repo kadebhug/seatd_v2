@@ -18,6 +18,7 @@ sql:
       - "infra/database/migrations/000014_platform_admin_write_permission.up.sql"
       - "infra/database/migrations/000015_platform_admin_membership.up.sql"
       - "infra/database/migrations/000016_platform_admin_manage_admins_permission.up.sql"
+      - "infra/database/migrations/000017_integration_discrepancy_lifecycle.up.sql"
     queries:
       - "internal/store/queries"
     gen:
