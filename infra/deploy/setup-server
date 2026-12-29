@@ -39,10 +39,12 @@ for name in services database-admin; do
   if [[ ! -e "/etc/seatd-deploy/$name.env" ]]; then install -m 0600 "$here/$name.env.example" "/etc/seatd-deploy/$name.env"; fi
 done
 
+# ssh-entry decides which subcommands the key may run. sudo-rs, the default on
+# newer Ubuntu releases, does not allow wildcards here.
 sudoers="$(mktemp)"
 trap 'rm -f "$sudoers"' EXIT
 cat >"$sudoers" <<'RULES'
-seatd-deploy ALL=(root) NOPASSWD: /usr/local/sbin/seatd-deploy check, /usr/local/sbin/seatd-deploy deploy *
+seatd-deploy ALL=(root) NOPASSWD: /usr/local/sbin/seatd-deploy
 RULES
 visudo -cqf "$sudoers" || fail "the sudo rule is not valid on this server."
 install -m 0440 "$sudoers" /etc/sudoers.d/seatd-deploy

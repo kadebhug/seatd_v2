@@ -5,7 +5,7 @@ set -euo pipefail
 cd "$(dirname -- "${BASH_SOURCE[0]}")/../.."
 
 if [[ "${CI:-}" != true || "$EUID" != 0 ]]; then
-  echo "error: this changes the whole machine and is only for CI (run it there with sudo -E)." >&2
+  echo "error: this changes the whole machine and is only for CI." >&2
   exit 1
 fi
 
