@@ -1,5 +1,6 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:flutter/material.dart';
+import 'package:seatd_waiter/data/assist_alerter.dart';
 import 'package:seatd_waiter/data/waiter_session_store.dart';
 import 'package:seatd_waiter/data/waiter_gateway.dart';
 import 'package:seatd_waiter/main.dart';
@@ -32,6 +33,7 @@ void main() {
       SeatdWaiterApp(
         gateway: DemoWaiterGateway(),
         sessionStore: MemoryWaiterSessionStore(),
+        alerter: _SilentAlerter(),
       ),
     );
     await tester.pumpAndSettle();
@@ -60,4 +62,10 @@ void main() {
 SeatdWaiterApp _app() => SeatdWaiterApp(
   gateway: DemoWaiterGateway(),
   sessionStore: MemoryWaiterSessionStore(session: demoWaiterSession),
+  alerter: _SilentAlerter(),
 );
+
+class _SilentAlerter implements AssistAlerter {
+  @override
+  Future<void> alert() async {}
+}

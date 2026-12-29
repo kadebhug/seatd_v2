@@ -20,4 +20,17 @@ void main() {
     expect(status.environment, SeatdEnvironment.test);
     expect(status.version.commit, 'abc123');
   });
+
+  test('parses the action a guest asked for', () {
+    final assist = Assist.fromJson(const {
+      'id': 'assist-1',
+      'tableId': 'table-1',
+      'status': 'pending',
+      'requestedAt': '2026-08-30T10:30:00Z',
+      'version': 1,
+      'actionKey': 'request_bill',
+    });
+
+    expect(assist.actionKey, 'request_bill');
+  });
 }

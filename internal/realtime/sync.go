@@ -41,6 +41,7 @@ type assistDTO struct {
 	RequestedAt    string  `json:"requestedAt"`
 	Version        int32   `json:"version"`
 	Note           *string `json:"note,omitempty"`
+	ActionKey      *string `json:"actionKey,omitempty"`
 }
 
 func loadCurrentCursor(ctx context.Context, tx pgx.Tx, req requestContext) (Cursor, error) {
@@ -119,7 +120,7 @@ ORDER BY t.label
 
 func loadActiveAssists(ctx context.Context, tx pgx.Tx, req requestContext) ([]assistDTO, error) {
 	rows, err := tx.Query(ctx, `
-SELECT id, table_id, table_session_id, status, requested_at, version, note
+SELECT id, table_id, table_session_id, status, requested_at, version, note, action_key
 FROM assist_requests
 WHERE organisation_id = $1
   AND location_id = $2
@@ -138,8 +139,8 @@ ORDER BY requested_at, id
 		var status string
 		var requestedAt pgtype.Timestamptz
 		var version int32
-		var note pgtype.Text
-		if err := rows.Scan(&assistID, &tableID, &sessionID, &status, &requestedAt, &version, &note); err != nil {
+		var note, actionKey pgtype.Text
+		if err := rows.Scan(&assistID, &tableID, &sessionID, &status, &requestedAt, &version, &note, &actionKey); err != nil {
 			return nil, fmt.Errorf("scanning active assist: %w", err)
 		}
 		assists = append(assists, assistDTO{
@@ -150,6 +151,7 @@ ORDER BY requested_at, id
 			RequestedAt:    timeString(requestedAt),
 			Version:        version,
 			Note:           textPtr(note),
+			ActionKey:      textPtr(actionKey),
 		})
 	}
 	if err := rows.Err(); err != nil {

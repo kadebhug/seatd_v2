@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:seatd_client/seatd_client.dart';
 
@@ -19,14 +21,35 @@ class FloorScreen extends StatefulWidget {
 }
 
 class _FloorScreenState extends State<FloorScreen> {
+  late final StreamSubscription<List<Assist>> _newAssists;
+
   @override
   void initState() {
     super.initState();
+    _newAssists = widget.viewModel.newAssists.listen(_showNewAssists);
     widget.viewModel.bootstrap();
+  }
+
+  /// Names the tables, because they may be on another floor or zone.
+  void _showNewAssists(List<Assist> assists) {
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        behavior: SnackBarBehavior.floating,
+        showCloseIcon: true,
+        content: Text(
+          [
+            for (final assist in assists)
+              '${widget.viewModel.tableLabel(assist.tableId)}: '
+                  '${assistRequestLabel(assist)}',
+          ].join('\n'),
+        ),
+      ),
+    );
   }
 
   @override
   void dispose() {
+    _newAssists.cancel();
     widget.viewModel.dispose();
     super.dispose();
   }
@@ -354,7 +377,7 @@ class _TableBoard extends StatelessWidget {
       padding: const EdgeInsets.all(12),
       gridDelegate: const SliverGridDelegateWithMaxCrossAxisExtent(
         maxCrossAxisExtent: 220,
-        mainAxisExtent: 208,
+        mainAxisExtent: 240,
         mainAxisSpacing: 12,
         crossAxisSpacing: 12,
       ),
@@ -443,7 +466,16 @@ class _TableTile extends StatelessWidget {
                       : 'Queued',
                   style: TextStyle(color: scheme.error),
                 ),
-              if (assists.isNotEmpty)
+              if (assists.isNotEmpty) ...[
+                Text(
+                  assists.length == 1
+                      ? assistRequestLabel(assists.first)
+                      : '${assistRequestLabel(assists.first)} '
+                            '+${assists.length - 1} more',
+                  style: const TextStyle(fontWeight: FontWeight.bold),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                ),
                 Wrap(
                   spacing: 6,
                   children: [
@@ -451,6 +483,7 @@ class _TableTile extends StatelessWidget {
                       _AssistButtons(assist: assist, onAction: onAssistAction),
                   ],
                 ),
+              ],
             ],
           ),
         ),
@@ -536,8 +569,12 @@ class _AssistRail extends StatelessWidget {
         for (final assist in assists)
           ListTile(
             leading: const Icon(Icons.notifications_active),
-            title: Text(_tableLabel(model.state.tables, assist.tableId)),
-            subtitle: Text(assist.note ?? assist.status),
+            title: Text(model.tableLabel(assist.tableId)),
+            subtitle: Text(
+              assist.status == 'pending'
+                  ? assistRequestLabel(assist)
+                  : '${assistRequestLabel(assist)} (${assist.status})',
+            ),
             trailing: IconButton(
               tooltip: 'Resolve assist',
               onPressed: () => model.resolveAssist(assist),
@@ -547,15 +584,6 @@ class _AssistRail extends StatelessWidget {
       ],
     );
   }
-}
-
-String _tableLabel(List<TableState> tables, String tableId) {
-  for (final table in tables) {
-    if (table.table.id == tableId) {
-      return table.table.label;
-    }
-  }
-  return 'Table';
 }
 
 String _formatTime(DateTime time) {

@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/foundation.dart';
 import 'package:seatd_client/seatd_client.dart';
 
+import '../../../../data/assist_alerter.dart';
 import '../../../../data/local_waiter_store.dart';
 import '../../../../data/waiter_session_store.dart';
 import '../../../../data/waiter_gateway.dart';
@@ -16,16 +17,19 @@ class FloorViewModel extends ChangeNotifier {
     required WaiterSession session,
     required WaiterSessionStore sessionStore,
     required VoidCallback onAuthExpired,
+    required AssistAlerter alerter,
   }) : _store = store,
        _gateway = gateway,
        _commandProcessor = commandProcessor,
        _session = session,
        _sessionStore = sessionStore,
-       _onAuthExpired = onAuthExpired {
+       _onAuthExpired = onAuthExpired,
+       _alerter = alerter {
     _subscription = _store.states.listen((state) {
       _state = state;
       _ensureSelection();
       unawaited(_sessionStore.writeCommands(_durableCommands(state)));
+      _announceNewAssists();
       notifyListeners();
     });
     _state = _store.state;
@@ -40,6 +44,10 @@ class FloorViewModel extends ChangeNotifier {
   final CommandProcessor _commandProcessor;
   final WaiterSessionStore _sessionStore;
   final VoidCallback _onAuthExpired;
+  final AssistAlerter _alerter;
+  final _newAssists = StreamController<List<Assist>>.broadcast();
+  final _seenAssistIds = <String>{};
+  bool _announcesAssists = false;
   StreamSubscription<FloorState>? _subscription;
   StreamSubscription<RealtimeMessage>? _realtimeSubscription;
   Timer? _heartbeatTimer;
@@ -57,6 +65,18 @@ class FloorViewModel extends ChangeNotifier {
   String? get selectedFloorId => _selectedFloorId;
   String? get selectedZoneId => _selectedZoneId;
   String? get statusMessage => _statusMessage;
+
+  /// Requests that arrived since the app opened, grouped by arrival.
+  Stream<List<Assist>> get newAssists => _newAssists.stream;
+
+  String tableLabel(String tableId) {
+    for (final table in _state.tables) {
+      if (table.table.id == tableId) {
+        return table.table.label;
+      }
+    }
+    return 'Table';
+  }
 
   List<Zone> get visibleZones {
     final floorId = _selectedFloorId;
@@ -119,6 +139,11 @@ class FloorViewModel extends ChangeNotifier {
         final snapshot = await _gateway.getSnapshot(_session);
         _store.mergeSnapshot(snapshot);
         await _sessionStore.writeSnapshot(snapshot);
+      }
+      if (!_announcesAssists) {
+        // Requests already open at launch are on screen, not new.
+        _seenAssistIds.addAll(_store.state.assists.map((item) => item.id));
+        _announcesAssists = true;
       }
       await _realtimeSubscription?.cancel();
       _realtimeSubscription = _gateway
@@ -215,6 +240,7 @@ class FloorViewModel extends ChangeNotifier {
     _reconnectTimer?.cancel();
     _subscription?.cancel();
     _realtimeSubscription?.cancel();
+    _newAssists.close();
     _store.dispose();
     super.dispose();
   }
@@ -268,6 +294,32 @@ class FloorViewModel extends ChangeNotifier {
       _reconnectTimer = null;
       unawaited(resync());
     });
+  }
+
+  void _announceNewAssists() {
+    final state = _store.state;
+    // A sync replays missed events one by one. Waiting for it to finish gives
+    // one alert, and none for requests that were closed in the meantime.
+    if (!_announcesAssists || state.isSyncing) {
+      return;
+    }
+    final fresh = [
+      for (final assist in state.assists)
+        if (_seenAssistIds.add(assist.id) && assist.status == 'pending') assist,
+    ];
+    if (fresh.isEmpty) {
+      return;
+    }
+    _newAssists.add(fresh);
+    unawaited(_alert());
+  }
+
+  Future<void> _alert() async {
+    try {
+      await _alerter.alert();
+    } catch (error) {
+      debugPrint('Guest request alert failed: $error');
+    }
   }
 
   void _ensureSelection() {

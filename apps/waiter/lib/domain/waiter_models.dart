@@ -252,3 +252,20 @@ class WaiterSession {
     );
   }
 }
+
+/// What the guest asked for, in a few words a waiter can read at a glance.
+///
+/// Guest actions arrive as keys such as `request_bill`. Venues can define their
+/// own, so the label comes from the key instead of a fixed list.
+String assistRequestLabel(Assist assist) {
+  final note = assist.note?.trim() ?? '';
+  final words = (assist.actionKey ?? '')
+      .replaceFirst(RegExp('^request_'), '')
+      .replaceAll('_', ' ')
+      .trim();
+  if (words.isEmpty) {
+    return note.isEmpty ? 'Needs help' : note;
+  }
+  final action = words[0].toUpperCase() + words.substring(1);
+  return note.isEmpty ? action : '$action: $note';
+}

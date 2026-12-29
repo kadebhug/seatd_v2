@@ -316,7 +316,7 @@ class TableCommandResponse extends TableState {
 }
 
 class Assist {
-  const Assist({required this.id, required this.tableId, this.tableSessionId, required this.status, required this.requestedAt, required this.version, this.note});
+  const Assist({required this.id, required this.tableId, this.tableSessionId, required this.status, required this.requestedAt, required this.version, this.note, this.actionKey});
 
   factory Assist.fromJson(Map<String, Object?> json) => Assist(
         id: json['id'] as String,
@@ -326,6 +326,7 @@ class Assist {
         requestedAt: json['requestedAt'] as String,
         version: json['version'] as int,
         note: json['note'] as String?,
+        actionKey: json['actionKey'] as String?,
       );
 
   final String id;
@@ -335,6 +336,7 @@ class Assist {
   final String requestedAt;
   final int version;
   final String? note;
+  final String? actionKey;
 }
 
 class Device {
