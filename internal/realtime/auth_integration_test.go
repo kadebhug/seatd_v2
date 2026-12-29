@@ -156,11 +156,22 @@ func assertSnapshotLocation(t *testing.T, server *httptest.Server, header http.H
 
 func assertWebSocketDelivery(t *testing.T, ctx context.Context, server *httptest.Server, hub *Hub, header http.Header, fixture authFixture) {
 	t.Helper()
+	reader := dialWebSocket(t, server, hub, header)
+	eventID := publishTestEvent(ctx, hub, fixture)
+	if message := readMessage(t, reader); message.EventID != eventID {
+		t.Fatalf("event ID = %s, want %s", message.EventID, eventID)
+	}
+}
+
+// dialWebSocket connects and waits until the hub has subscribed the client.
+func dialWebSocket(t *testing.T, server *httptest.Server, hub *Hub, header http.Header) *bufio.Reader {
+	t.Helper()
+	before := hub.MetricsSnapshot().ConnectionsAccepted
 	conn, err := net.Dial("tcp", server.Listener.Addr().String())
 	if err != nil {
 		t.Fatalf("dial: %v", err)
 	}
-	defer conn.Close()
+	t.Cleanup(func() { _ = conn.Close() })
 	if err := conn.SetDeadline(time.Now().Add(10 * time.Second)); err != nil {
 		t.Fatalf("set deadline: %v", err)
 	}
@@ -184,17 +195,27 @@ func assertWebSocketDelivery(t *testing.T, ctx context.Context, server *httptest
 	if res.StatusCode != http.StatusSwitchingProtocols {
 		t.Fatalf("upgrade status = %d, want 101", res.StatusCode)
 	}
-
 	// The handler subscribes to the hub just after it sends the 101 response.
-	for deadline := time.Now().Add(5 * time.Second); hub.MetricsSnapshot().ActiveConnections == 0; {
+	waitFor(t, "websocket client to subscribe", func() bool {
+		return hub.MetricsSnapshot().ConnectionsAccepted > before
+	})
+	return reader
+}
+
+func waitFor(t *testing.T, what string, done func() bool) {
+	t.Helper()
+	for deadline := time.Now().Add(3 * time.Second); !done(); {
 		if time.Now().After(deadline) {
-			t.Fatal("websocket client was not subscribed")
+			t.Fatalf("timed out waiting for %s", what)
 		}
 		time.Sleep(5 * time.Millisecond)
 	}
+}
+
+func publishTestEvent(ctx context.Context, hub *Hub, fixture authFixture) string {
 	event := events.Envelope{
 		ID:             uuid.New(),
-		Type:           "table.occupied",
+		Type:           events.TypeTableOccupied,
 		OrganisationID: fixture.organisationID,
 		LocationID:     fixture.locationID,
 		EntityType:     "table",
@@ -203,8 +224,12 @@ func assertWebSocketDelivery(t *testing.T, ctx context.Context, server *httptest
 		Data:           json.RawMessage(`{}`),
 	}
 	hub.Publish(ctx, event)
+	return event.ID.String()
+}
 
-	// Server frames are unmasked; this message fits the 16-bit length form.
+func readMessage(t *testing.T, reader io.Reader) Message {
+	t.Helper()
+	// Server frames are unmasked; these messages fit the 16-bit length form.
 	head := make([]byte, 4)
 	if _, err := io.ReadFull(reader, head); err != nil {
 		t.Fatalf("read frame header: %v", err)
@@ -220,9 +245,7 @@ func assertWebSocketDelivery(t *testing.T, ctx context.Context, server *httptest
 	if err := json.Unmarshal(payload, &message); err != nil {
 		t.Fatalf("decode message: %v", err)
 	}
-	if message.EventID != event.ID.String() {
-		t.Fatalf("event ID = %s, want %s", message.EventID, event.ID)
-	}
+	return message
 }
 
 func createAuthFixture(t *testing.T, ctx context.Context, pool *pgxpool.Pool) authFixture {
@@ -260,7 +283,14 @@ func createAuthFixture(t *testing.T, ctx context.Context, pool *pgxpool.Pool) au
 	if err != nil {
 		t.Fatalf("create fixture: %v", err)
 	}
-	// Pair through the real flow, because a device is only trusted once paired.
+	fixture.device = pairWaiter(t, ctx, pool, fixture)
+	return fixture
+}
+
+// pairWaiter uses the real pairing flow, because a device is only trusted once
+// paired.
+func pairWaiter(t *testing.T, ctx context.Context, pool *pgxpool.Pool, fixture authFixture) identity.RegisterDeviceResult {
+	t.Helper()
 	ident := identity.NewService(pool)
 	pairing, err := ident.CreatePairingCode(ctx, identity.CreatePairingCodeParams{
 		TenantActor: identity.TenantActor{
@@ -273,7 +303,7 @@ func createAuthFixture(t *testing.T, ctx context.Context, pool *pgxpool.Pool) au
 	if err != nil {
 		t.Fatalf("create pairing code: %v", err)
 	}
-	fixture.device, err = ident.PairDevice(ctx, identity.PairDeviceParams{
+	device, err := ident.PairDevice(ctx, identity.PairDeviceParams{
 		Code:       pairing.Code,
 		Platform:   "test",
 		AppVersion: "0.1.0",
@@ -282,7 +312,7 @@ func createAuthFixture(t *testing.T, ctx context.Context, pool *pgxpool.Pool) au
 	if err != nil {
 		t.Fatalf("pair device: %v", err)
 	}
-	return fixture
+	return device
 }
 
 func setupRealtimeDatabase(t *testing.T, ctx context.Context) *pgxpool.Pool {
