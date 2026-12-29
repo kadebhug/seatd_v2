@@ -1,0 +1,398 @@
+#!/usr/bin/env bash
+# Checks and deploys Seatd's API, worker and realtime services on this server.
+# setup-server installs a root-owned copy; a deployment never replaces it.
+#
+# Everything printed here ends up in a public GitHub Actions log. Print only
+# fixed messages, and send tool output, which can name hosts, to the log file.
+set -euo pipefail
+umask 077
+
+readonly services=(api worker realtime)
+readonly root=/opt/seatd-deploy
+readonly config=/etc/seatd-deploy
+readonly backups=/var/lib/seatd-deploy/backups
+readonly log=/var/log/seatd-deploy.log
+readonly tool_user=seatd-deploy
+readonly keep_releases=3
+readonly keep_backups=14
+
+work=
+stage=before
+previous=
+problems=0
+db_state=
+db_version=0
+
+# A dropped connection must not stop a deployment while services are down.
+trap '' HUP PIPE
+
+say() { printf '%s\n' "$*" 2>/dev/null || true; printf '%s\n' "$*" >>"$log"; }
+die() { say "error: $*"; exit 1; }
+problem() { say "problem: $*"; problems=$((problems + 1)); }
+
+# Read one value from an environment file without executing the file.
+setting() {
+  local value
+  value="$(sed -n "s/^[[:space:]]*$2=//p" "$1" | tail -n 1)"
+  value="${value%$'\r'}"
+  case "$value" in
+    \"*\") value="${value#\"}"; value="${value%\"}" ;;
+    \'*\') value="${value#\'}"; value="${value%\'}" ;;
+  esac
+  printf '%s' "$value"
+}
+
+# Database tools run as an unprivileged user, with credentials in the
+# environment so that they never appear in the process list.
+db() (
+  local key value
+  for key in PGHOST PGPORT PGDATABASE PGUSER PGPASSWORD PGSSLMODE; do
+    unset "$key"
+    value="$(setting "$config/database-admin.env" "$key")"
+    if [[ -n "$value" ]]; then export "$key=$value"; fi
+  done
+  export PGCONNECT_TIMEOUT=10
+  cd /
+  runuser -u "$tool_user" -- "$@" 2>>"$log"
+)
+
+query() { db psql -X -q -At -v ON_ERROR_STOP=1 -c "$1"; }
+
+port_of() {
+  local name value
+  name="SEATD_$(tr '[:lower:]' '[:upper:]' <<<"$1")_PORT"
+  value="$(setting "$config/services.env" "$name")"
+  if [[ -z "$value" ]]; then
+    case "$1" in api) value=8080 ;; worker) value=8081 ;; realtime) value=8082 ;; esac
+  fi
+  printf '%s' "$value"
+}
+
+architecture() {
+  case "$(uname -m)" in
+    x86_64) printf amd64 ;;
+    aarch64 | arm64) printf arm64 ;;
+    *) printf unsupported ;;
+  esac
+}
+
+is_first_deploy() { [[ ! -e "$root/current" ]]; }
+
+check_settings() {
+  local file key url admin_id service_id privileged
+  for file in services.env database-admin.env; do
+    if [[ ! -f "$config/$file" ]]; then problem "$config/$file is missing. Run setup-server."; return; fi
+  done
+  for key in PGHOST PGDATABASE PGUSER; do
+    if [[ -z "$(setting "$config/database-admin.env" "$key")" ]]; then
+      problem "$key is empty in $config/database-admin.env."
+    fi
+  done
+  url="$(setting "$config/services.env" SEATD_DATABASE_URL)"
+  if [[ -z "$url" ]]; then problem "SEATD_DATABASE_URL is empty in $config/services.env."; fi
+  if [[ -z "$(setting "$config/services.env" SEATD_INTERNAL_API_SECRET)" ]]; then
+    say "note: SEATD_INTERNAL_API_SECRET is empty, so people cannot sign in to the owner site."
+  fi
+  if [[ -z "$(setting "$config/services.env" SEATD_REFERENCE_POS_WEBHOOK_SECRET)" ]]; then
+    problem "SEATD_REFERENCE_POS_WEBHOOK_SECRET is empty, so Seatd would accept POS updates signed with a published value."
+  fi
+  if ((problems)); then return; fi
+
+  local identity="SELECT oid || '/' || extract(epoch FROM pg_postmaster_start_time()) FROM pg_database WHERE datname = current_database()"
+  if ! admin_id="$(query "$identity")"; then
+    problem "Cannot connect with the settings in $config/database-admin.env. Details are in $log."
+    return
+  fi
+  if [[ "$(query "SELECT rolsuper OR rolbypassrls FROM pg_roles WHERE rolname = current_user")" != t ]]; then
+    problem "The database-admin.env user cannot back up every tenant. It must be a superuser or have BYPASSRLS."
+  fi
+  if ! service_id="$(printf '\\connect -reuse-previous=off "%s"\n%s;\n' "$url" "$identity" |
+    db psql -X -q -At -v ON_ERROR_STOP=1 -f -)"; then
+    problem "Cannot connect with SEATD_DATABASE_URL. Details are in $log."
+    return
+  fi
+  if [[ "$service_id" != "$admin_id" ]]; then
+    problem "SEATD_DATABASE_URL and database-admin.env point at different databases."
+    return
+  fi
+  privileged="$(printf '\\connect -reuse-previous=off "%s"\n%s;\n' "$url" \
+    "SELECT rolsuper OR rolbypassrls FROM pg_roles WHERE rolname = current_user" |
+    db psql -X -q -At -v ON_ERROR_STOP=1 -f -)"
+  if [[ "$privileged" == t ]]; then
+    say "note: SEATD_DATABASE_URL uses a user that bypasses tenant isolation. Change it before a live venue."
+  fi
+}
+
+read_database_state() {
+  local dirty
+  if [[ "$(query "SELECT to_regclass('public.schema_migrations') IS NOT NULL")" == t ]]; then
+    db_state=tracked
+    db_version="$(query "SELECT coalesce(max(version), 0) FROM schema_migrations")"
+    dirty="$(query "SELECT coalesce(bool_or(dirty), false) FROM schema_migrations")"
+    if [[ "$dirty" == t ]]; then
+      problem "An earlier migration stopped halfway (version $db_version). Repair it before deploying."
+    fi
+    if [[ "$db_version" == 0 && "$(query "SELECT to_regclass('public.organisations') IS NOT NULL")" == t ]]; then
+      db_state=untracked
+    fi
+  elif [[ "$(query "SELECT count(*) FROM pg_tables WHERE schemaname = 'public'")" == 0 ]]; then
+    db_state=empty
+  else
+    db_state=untracked
+  fi
+  case "$db_state" in
+    empty) say "database: empty, so every migration will run" ;;
+    tracked) say "database: at migration $db_version" ;;
+    untracked)
+      problem "The database has tables but no record of which migrations have run. See 'Existing database' in ops/runbooks/deployment.md."
+      ;;
+  esac
+}
+
+check_tools() {
+  local tool
+  for tool in curl flock pg_dump pg_restore psql runuser ss systemctl tar; do
+    command -v "$tool" >/dev/null || problem "$tool is not installed."
+  done
+}
+
+# Report services started some other way, such as the API that ran here before.
+busy_ports() {
+  local service port
+  for service in "${services[@]}"; do
+    port="$(port_of "$service")"
+    if ! systemctl is-active --quiet "seatd-app@$service" && [[ -n "$(ss -Hltn "sport = :$port")" ]]; then
+      printf '%s ' "$service"
+    fi
+  done
+}
+
+preflight() {
+  if [[ "$(architecture)" == unsupported ]]; then problem "Only 64-bit x86 and ARM servers are supported."; fi
+  check_tools
+  if ((problems == 0)); then check_settings; fi
+  if ((problems == 0)); then read_database_state; fi
+}
+
+lock() {
+  exec 9>/run/seatd-deploy.lock
+  flock -n 9 || die "another deployment is running."
+}
+
+check() {
+  local busy
+  say "architecture=$(architecture)"
+  preflight
+  if is_first_deploy; then
+    say "release: none deployed yet"
+  else
+    say "release: $(basename "$(readlink "$root/current")")"
+  fi
+  if ((problems == 0)); then
+    busy="$(busy_ports)"
+    if [[ -n "$busy" ]]; then
+      say "note: another program is using the port for: ${busy% }. Stop the old copy just before you deploy."
+    fi
+  fi
+  if ((problems)); then die "$problems problem(s) to fix before deploying."; fi
+  say "Ready to deploy."
+}
+
+units() { local s; for s in "${services[@]}"; do printf 'seatd-app@%s.service\n' "$s"; done; }
+
+start_services() {
+  local list
+  mapfile -t list < <(units)
+  systemctl enable --quiet "${list[@]}" 2>>"$log" && systemctl restart "${list[@]}" 2>>"$log"
+}
+
+stop_services() {
+  local list
+  mapfile -t list < <(units)
+  systemctl stop "${list[@]}" 2>>"$log"
+}
+
+use_release() {
+  ln -sfn "$1" "$root/current.new"
+  mv -T "$root/current.new" "$root/current"
+}
+
+# Every service must answer as the expected release, twice in a row.
+healthy() {
+  local service answer passes=0 ok
+  for _ in $(seq 1 30); do
+    ok=1
+    for service in "${services[@]}"; do
+      answer="$(curl -fsS --noproxy 127.0.0.1 --max-time 2 "http://127.0.0.1:$(port_of "$service")/version" 2>>"$log")" || ok=0
+      if [[ "$answer" != *"\"commit\":\"$1\""* ]]; then ok=0; fi
+    done
+    if ((ok)); then passes=$((passes + 1)); else passes=0; fi
+    if ((passes == 2)); then return 0; fi
+    sleep 2
+  done
+  return 1
+}
+
+finish() {
+  local status=$?
+  trap - EXIT
+  set +e
+  if ((status)); then
+    case "$stage" in
+      before) say "Nothing was changed." ;;
+      stopped)
+        if [[ -n "$previous" ]]; then
+          use_release "$previous"
+          start_services
+          if healthy "$(basename "$previous")"; then
+            say "The database is unchanged. The previous release is running again."
+          else
+            say "The database is unchanged, but the previous release did not start. Seatd is DOWN. Look at $log and 'journalctl -u seatd-app@api'."
+          fi
+        else
+          stop_services
+          rm -f "$root/current"
+          say "The database is unchanged. No Seatd service was left running. If you stopped an older API, you can start it again."
+        fi
+        ;;
+      migrated)
+        say "The database was migrated, so the previous release was not started again. The new release is still installed."
+        say "Look at 'journalctl -u seatd-app@api -u seatd-app@worker -u seatd-app@realtime' on the server, then deploy a fix."
+        ;;
+    esac
+  fi
+  if [[ -n "$work" ]]; then rm -rf "$work"; fi
+  exit "$status"
+}
+
+unpack() {
+  local file
+  head -c 400000000 >"$work/bundle.tar.gz"
+  mkdir "$work/release"
+  tar -xzf "$work/bundle.tar.gz" -C "$work/release" --no-same-owner --no-same-permissions 2>>"$log" ||
+    die "the upload was incomplete."
+  if [[ -n "$(find "$work/release" ! -type f ! -type d)" ]]; then die "the upload holds something other than plain files."; fi
+  for file in REVISION ARCHITECTURE bin/api bin/worker bin/realtime; do
+    if [[ ! -s "$work/release/$file" ]]; then die "the upload is missing $file."; fi
+  done
+  if [[ "$(<"$work/release/REVISION")" != "$1" ]]; then die "the upload is for a different commit."; fi
+  if [[ "$(<"$work/release/ARCHITECTURE")" != "$(architecture)" ]]; then die "the upload is for a different processor."; fi
+}
+
+# Put every pending migration, and the version it reaches, in one transaction.
+plan_migrations() {
+  local file name version newest=0
+  : >"$work/pending.sql"
+  pending=0
+  for file in "$work"/release/migrations/*.up.sql; do
+    name="$(basename "$file")"
+    if [[ ! "$name" =~ ^([0-9]{6})_[a-z0-9_]+\.up\.sql$ ]]; then die "a migration has an unexpected name."; fi
+    version=$((10#${BASH_REMATCH[1]}))
+    newest=$version
+    if ((version <= db_version)); then continue; fi
+    cat "$file" >>"$work/pending.sql"
+    printf '\n;\n' >>"$work/pending.sql"
+    pending=$((pending + 1))
+  done
+  if ((newest == 0)); then die "the upload has no migrations."; fi
+  if ((db_version > newest)); then die "the database is newer than this release."; fi
+  if ((pending)); then
+    # Same table that golang-migrate uses, so its command keeps working.
+    cat >>"$work/pending.sql" <<SQL
+CREATE TABLE IF NOT EXISTS public.schema_migrations (version bigint NOT NULL PRIMARY KEY, dirty boolean NOT NULL);
+DELETE FROM public.schema_migrations;
+INSERT INTO public.schema_migrations (version, dirty) VALUES ($newest, false);
+SQL
+  fi
+}
+
+back_up() {
+  local target
+  target="$backups/seatd-$(date -u +%Y%m%dT%H%M%SZ)-before-${1:0:12}.dump"
+  if ! db pg_dump --format=custom >"$target.partial" ||
+    ! pg_restore --list "$target.partial" >/dev/null 2>>"$log"; then
+    rm -f "$target.partial"
+    die "the database backup failed. Details are in $log."
+  fi
+  mv "$target.partial" "$target"
+  say "Backed up the database to $target"
+}
+
+prune() {
+  local current old
+  current="$(readlink "$root/current")"
+  while IFS= read -r old; do
+    if [[ "$old" != "$current" && "$old" != "$previous" ]]; then rm -rf "$old"; fi
+  done < <(find "$root/releases" -mindepth 1 -maxdepth 1 -type d -printf '%T@ %p\n' | sort -rn | tail -n "+$((keep_releases + 1))" | cut -d' ' -f2-)
+  while IFS= read -r old; do rm -f "$old"; done < <(find "$backups" -name 'seatd-*.dump' | sort -r | tail -n "+$((keep_backups + 1))")
+}
+
+deploy() {
+  local revision="$1" release="$root/releases/$1" busy others
+  if [[ ! "$revision" =~ ^[0-9a-f]{40}$ ]]; then die "expected a full commit ID."; fi
+  lock
+  work="$(mktemp -d /var/tmp/seatd-deploy.XXXXXX)"
+  trap finish EXIT
+  say "Deploying $revision at $(date -u +%Y-%m-%dT%H:%M:%SZ)"
+  unpack "$revision"
+  preflight
+  if ((problems)); then die "$problems problem(s) to fix before deploying."; fi
+  busy="$(busy_ports)"
+  if [[ -n "$busy" ]]; then die "another program is using the port for: ${busy% }. Stop the old copy, then deploy again."; fi
+  if is_first_deploy; then
+    # An old API or worker on another port would keep writing during the migration.
+    others="$(query "SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND pid <> pg_backend_pid() AND backend_type = 'client backend'")"
+    if [[ "$others" != 0 ]]; then die "something else is still connected to the database. Stop the old API and worker, then deploy again."; fi
+  else
+    previous="$(readlink "$root/current")"
+  fi
+  plan_migrations
+
+  if [[ "$release" != "$previous" ]]; then
+    rm -rf "$release"
+    install -d -m 0755 "$release" "$release/bin"
+    install -m 0755 "$work"/release/bin/{api,worker,realtime} "$release/bin/"
+  fi
+
+  stage=stopped
+  stop_services || die "could not stop the running services."
+  back_up "$revision"
+  if ((pending)); then
+    say "Applying $pending migration(s)"
+    db psql -X -q -1 -v ON_ERROR_STOP=1 -f - <"$work/pending.sql" >>"$log" ||
+      die "a migration failed and was rolled back. Details are in $log."
+    stage=migrated
+  fi
+  use_release "$release"
+  say "Starting the API, worker and realtime services"
+  start_services || die "the new release did not start."
+  healthy "$revision" || die "the new release did not become healthy."
+  stage=finished
+  prune || true
+  say "Deployed $revision"
+}
+
+# For a person on the server only: record which migrations an existing database has.
+baseline() {
+  if [[ ! "$1" =~ ^[1-9][0-9]*$ ]]; then die "expected a migration number, such as 16."; fi
+  lock
+  check_tools
+  if ((problems == 0)); then check_settings; fi
+  if ((problems)); then die "fix the problem(s) above first."; fi
+  read_database_state >/dev/null
+  if [[ "$db_state" != untracked ]]; then die "this database does not need a baseline."; fi
+  query "BEGIN;
+    CREATE TABLE IF NOT EXISTS public.schema_migrations (version bigint NOT NULL PRIMARY KEY, dirty boolean NOT NULL);
+    INSERT INTO public.schema_migrations (version, dirty) VALUES ($1, false);
+    COMMIT;" || die "could not record the version. Details are in $log."
+  say "Recorded that the database is at migration $1."
+}
+
+if ((EUID != 0)); then printf 'error: run this with sudo.\n' >&2; exit 1; fi
+touch "$log"
+case "${1:-}:$#" in
+  check:1) check ;;
+  deploy:2) deploy "$2" ;;
+  baseline:2) baseline "$2" ;;
+  *) printf 'usage: seatd-deploy check | deploy COMMIT < bundle | baseline MIGRATION\n' >&2; exit 2 ;;
+esac

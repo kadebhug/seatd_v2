@@ -1,0 +1,102 @@
+# Runs only when someone starts it by hand. See ops/runbooks/deployment.md.
+name: deploy
+
+on:
+  workflow_dispatch:
+    inputs:
+      action:
+        description: "check changes nothing; deploy backs up, migrates and replaces the services"
+        type: choice
+        options: [check, deploy]
+        default: check
+
+permissions:
+  contents: read
+
+concurrency:
+  group: deploy
+  cancel-in-progress: false
+
+jobs:
+  build:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - if: inputs.action == 'deploy'
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - if: inputs.action == 'deploy'
+        run: |
+          mkdir bundles
+          for arch in amd64 arm64; do
+            ./infra/deploy/build-bundle "$arch" "bundles/$arch.tar.gz"
+          done
+      - if: inputs.action == 'deploy'
+        uses: actions/upload-artifact@v4
+        with:
+          name: bundles
+          path: bundles/
+          retention-days: 1
+
+  server:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    # The SSH secrets live in this environment, which only main may use.
+    environment: production
+    steps:
+      - if: inputs.action == 'deploy'
+        uses: actions/download-artifact@v4
+        with:
+          name: bundles
+          path: bundles
+      - name: Check the server${{ inputs.action == 'deploy' && ' and deploy' || '' }}
+        shell: bash
+        env:
+          ACTION: ${{ inputs.action }}
+          SSH_HOST: ${{ secrets.SEATD_SSH_HOST }}
+          SSH_PORT: ${{ secrets.SEATD_SSH_PORT }}
+          SSH_KEY: ${{ secrets.SEATD_SSH_KEY }}
+          SSH_HOST_KEY: ${{ secrets.SEATD_SSH_HOST_KEY }}
+        run: |
+          for name in SSH_HOST SSH_KEY SSH_HOST_KEY; do
+            if [[ -z "${!name}" ]]; then
+              echo "::error::SEATD_$name is not set in the production environment. See ops/runbooks/deployment.md."
+              exit 1
+            fi
+          done
+          umask 077
+          dir="$(mktemp -d)"
+          trap 'rm -rf "$dir"' EXIT
+          printf '%s\n' "${SSH_KEY//$'\r'/}" >"$dir/key"
+          printf 'seatd %s\n' "$SSH_HOST_KEY" >"$dir/known_hosts"
+
+          # SSH errors can name the server's address, and this log is public.
+          server() {
+            local status=0
+            ssh -i "$dir/key" -p "${SSH_PORT:-22}" -T \
+              -o BatchMode=yes -o IdentitiesOnly=yes -o ConnectTimeout=20 \
+              -o StrictHostKeyChecking=yes -o HostKeyAlias=seatd \
+              -o UserKnownHostsFile="$dir/known_hosts" -o GlobalKnownHostsFile=/dev/null \
+              -o ServerAliveInterval=15 \
+              "seatd-deploy@$SSH_HOST" "$1" 2>"$dir/errors" || status=$?
+            if ((status == 255)); then
+              if grep -q 'Permission denied' "$dir/errors"; then reason="the server refused the key"
+              elif grep -q 'Host key verification' "$dir/errors"; then reason="the server's host key does not match SEATD_SSH_HOST_KEY"
+              elif grep -Eq 'invalid format|error in libcrypto' "$dir/errors"; then reason="SEATD_SSH_KEY is not a complete private key"
+              elif grep -Eq 'timed out|refused|No route|resolve' "$dir/errors"; then reason="GitHub cannot reach the server's SSH port"
+              else reason="the connection dropped. If a deployment had started, it carries on; look at /var/log/seatd-deploy.log on the server"
+              fi
+              echo "::error::SSH failed: $reason."
+            fi
+            return "$status"
+          }
+
+          server check </dev/null | tee "$dir/check"
+          if [[ "$ACTION" == deploy ]]; then
+            arch="$(sed -n 's/^architecture=//p' "$dir/check")"
+            case "$arch" in amd64 | arm64) ;; *) echo "::error::Unknown architecture"; exit 1 ;; esac
+            server "deploy $GITHUB_SHA" <"bundles/$arch.tar.gz"
+          fi

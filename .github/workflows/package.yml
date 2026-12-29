@@ -29,3 +29,14 @@ jobs:
           file: apps/realtime/Dockerfile
           push: false
           tags: seatd/realtime:ci
+
+  deploy-rehearsal:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - run: shellcheck infra/deploy/{seatd-deploy,ssh-entry,setup-server,build-bundle,rehearse}
+      - run: sudo systemctl start postgresql ssh
+      - run: sudo -E env "PATH=$PATH" ./infra/deploy/rehearse
