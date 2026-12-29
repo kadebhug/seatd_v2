@@ -20,10 +20,11 @@ jobs:
       - uses: subosito/flutter-action@v2
         with:
           channel: stable
+          flutter-version: 3.38.9
       - run: npm ci
-      - run: dart pub get --directory packages/dart-seatd-client
-      - run: flutter pub get --directory apps/waiter
-      - run: flutter pub get --directory apps/display
+      - run: dart pub get --enforce-lockfile --directory packages/dart-seatd-client
+      - run: flutter pub get --enforce-lockfile --directory apps/waiter
+      - run: flutter pub get --enforce-lockfile --directory apps/display
       - name: Check Go formatting
         run: |
           unformatted="$(gofmt -l ./apps ./internal)"

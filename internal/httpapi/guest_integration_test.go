@@ -25,7 +25,7 @@ func TestGuestQRHTTPFlowUsesRealExportURLAndReflectsStaffResolution(t *testing.T
 	ctx := context.Background()
 	pool := setupHTTPAPIDatabase(t, ctx)
 	fixture := createGuestQRFixture(t, ctx, pool)
-	handler := NewHandler(app.Config{GuestWebOrigin: "https://guest.seatd.test"}, nil, pool)
+	handler := NewHandler(app.Config{Environment: app.EnvTest, GuestWebOrigin: "https://guest.seatd.test"}, nil, pool)
 
 	occupy := assertTenantCommand(t, handler, http.MethodPost, "/v1/tables/"+fixture.Table.ID.String()+"/occupy", fixture, `{"commandId":"`+uuid.NewString()+`","expectedVersion":1}`)
 	var occupied tableCommandResponse
@@ -110,7 +110,7 @@ func TestGuestQRTokensFailClosedAndRecordLookupDenials(t *testing.T) {
 	ctx := context.Background()
 	pool := setupHTTPAPIDatabase(t, ctx)
 	fixture := createGuestQRFixture(t, ctx, pool)
-	handler := NewHandler(app.Config{GuestWebOrigin: "https://guest.seatd.test"}, nil, pool)
+	handler := NewHandler(app.Config{Environment: app.EnvTest, GuestWebOrigin: "https://guest.seatd.test"}, nil, pool)
 
 	expiredRec := assertTenantCommand(t, handler, http.MethodPost, "/v1/tables/"+fixture.Table.ID.String()+"/qr-capabilities", fixture, `{"label":"expired","expiresAt":""}`)
 	var expired qrExportDTO
@@ -145,7 +145,7 @@ func TestGuestQRRateLimitsAndCooldownsRecordAbuse(t *testing.T) {
 	ctx := context.Background()
 	pool := setupHTTPAPIDatabase(t, ctx)
 	fixture := createGuestQRFixture(t, ctx, pool)
-	handler := NewHandler(app.Config{}, nil, pool)
+	handler := NewHandler(app.Config{Environment: app.EnvTest}, nil, pool)
 
 	assertTenantCommand(t, handler, http.MethodPost, "/v1/tables/"+fixture.Table.ID.String()+"/occupy", fixture, `{"commandId":"`+uuid.NewString()+`","expectedVersion":1}`)
 	exportRec := assertTenantCommand(t, handler, http.MethodPost, "/v1/tables/"+fixture.Table.ID.String()+"/qr-capabilities", fixture, `{"label":"rate limit","expiresAt":""}`)
@@ -166,7 +166,7 @@ func TestGuestQRRateLimitsAndCooldownsRecordAbuse(t *testing.T) {
 	assertPublicRequest(t, handler, http.MethodPost, "/v1/guest/qr/"+export.Token+"/requests", `{"commandId":"`+uuid.NewString()+`","actionKey":"call_waiter"}`, http.StatusTooManyRequests)
 	assertGuestAbuseDecisionCount(t, pool, "rate_limited", 1)
 
-	cooldownHandler := NewHandler(app.Config{}, nil, pool)
+	cooldownHandler := NewHandler(app.Config{Environment: app.EnvTest}, nil, pool)
 	resolveRec := assertTenantCommand(t, cooldownHandler, http.MethodPost, "/v1/assists/"+first.ID+"/resolve", fixture, `{"commandId":"`+uuid.NewString()+`","expectedVersion":`+itoa32(first.Version)+`}`)
 	var resolved assistDTO
 	decodeResponse(t, resolveRec, &resolved)
@@ -181,7 +181,7 @@ func TestGuestCanCancelPendingRequest(t *testing.T) {
 	ctx := context.Background()
 	pool := setupHTTPAPIDatabase(t, ctx)
 	fixture := createGuestQRFixture(t, ctx, pool)
-	handler := NewHandler(app.Config{}, nil, pool)
+	handler := NewHandler(app.Config{Environment: app.EnvTest}, nil, pool)
 
 	assertTenantCommand(t, handler, http.MethodPost, "/v1/tables/"+fixture.Table.ID.String()+"/occupy", fixture, `{"commandId":"`+uuid.NewString()+`","expectedVersion":1}`)
 	exportRec := assertTenantCommand(t, handler, http.MethodPost, "/v1/tables/"+fixture.Table.ID.String()+"/qr-capabilities", fixture, `{"label":"cancel","expiresAt":""}`)

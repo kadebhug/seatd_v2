@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"maps"
 	"os"
 	"path/filepath"
 	"strings"
@@ -54,8 +55,8 @@ func TestServiceTableAndAssistTransitions(t *testing.T) {
 		OrganisationID: fixture.Organisation.ID,
 		LocationID:     fixture.Location.ID,
 		TableID:        fixture.Table.ID,
-		RequestedBy:    "guest",
-		Source:         "guest_qr",
+		RequestedBy:    "user:waiter-1",
+		Source:         "waiter",
 		Note:           "bill",
 	})
 	if err != nil {
@@ -178,16 +179,36 @@ ORDER BY occurred_at, id
 			}
 		}
 
-		var outboxCount int
-		if err := tx.QueryRow(ctx, `
-SELECT count(*)
+		// Every event is written once per destination, so each consumer has its own record.
+		outboxRows, err := tx.Query(ctx, `
+SELECT destination, count(*)
 FROM outbox_records
 WHERE organisation_id = $1 AND location_id = $2 AND status = 'pending'
-`, fixture.Organisation.ID, fixture.Location.ID).Scan(&outboxCount); err != nil {
-			t.Fatalf("count outbox records: %v", err)
+GROUP BY destination
+`, fixture.Organisation.ID, fixture.Location.ID)
+		if err != nil {
+			t.Fatalf("query outbox records: %v", err)
 		}
-		if outboxCount != len(wantTypes) {
-			t.Fatalf("outbox count = %d, want %d", outboxCount, len(wantTypes))
+		defer outboxRows.Close()
+		outboxCounts := map[string]int{}
+		for outboxRows.Next() {
+			var destination string
+			var count int
+			if err := outboxRows.Scan(&destination, &count); err != nil {
+				t.Fatalf("scan outbox count: %v", err)
+			}
+			outboxCounts[destination] = count
+		}
+		if err := outboxRows.Err(); err != nil {
+			t.Fatalf("iterate outbox counts: %v", err)
+		}
+		wantOutbox := map[string]int{
+			"realtime.operations":  len(wantTypes),
+			"analytics.operations": len(wantTypes),
+			"audit.operations":     len(wantTypes),
+		}
+		if !maps.Equal(outboxCounts, wantOutbox) {
+			t.Fatalf("outbox counts = %v, want %v", outboxCounts, wantOutbox)
 		}
 	})
 }
@@ -235,7 +256,7 @@ func TestServiceRejectsInvalidStateChanges(t *testing.T) {
 		OrganisationID: fixture.Organisation.ID,
 		LocationID:     fixture.Location.ID,
 		TableID:        fixture.Table.ID,
-		Source:         "guest_qr",
+		Source:         "waiter",
 	})
 	if err != nil {
 		t.Fatalf("request assist: %v", err)
@@ -267,7 +288,7 @@ func TestServiceRejectsInvalidStateChanges(t *testing.T) {
 		OrganisationID: fixture.Organisation.ID,
 		LocationID:     fixture.Location.ID,
 		TableID:        fixture.Table.ID,
-		Source:         "guest_qr",
+		Source:         "waiter",
 	})
 	if !errors.Is(err, operations.ErrNotFound) {
 		t.Fatalf("assist on inactive table error = %v, want not found", err)

@@ -252,7 +252,7 @@ WHERE email = $2
 	}); err != nil {
 		t.Fatalf("create platform membership: %v", err)
 	}
-	if _, err := q.CreateOrganisationMembership(ctx, db.CreateOrganisationMembershipParams{
+	if _, err := q.CreateUserOrganisationMembership(ctx, db.CreateUserOrganisationMembershipParams{
 		OrganisationID: org.ID,
 		UserProfileID:  uuid.NullUUID{UUID: ownerProfileID, Valid: true},
 		MemberRef:      ownerRef,

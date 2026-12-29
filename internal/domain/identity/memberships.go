@@ -184,6 +184,11 @@ func (s *Service) CreateMembership(ctx context.Context, arg CreateMembershipPara
 		if err != nil {
 			return err
 		}
+		hydrated := []ManagedMembership{membership}
+		if err := hydrateMembershipPermissions(ctx, q, hydrated); err != nil {
+			return err
+		}
+		membership = hydrated[0]
 		return recordMembershipAudit(ctx, q, arg.TenantActor, auditActionMembershipCreate, membership, map[string]any{
 			"scope":      membership.Scope,
 			"role":       membership.Role,
@@ -229,6 +234,11 @@ func (s *Service) UpdateMembershipRole(ctx context.Context, arg UpdateMembership
 		if err != nil {
 			return err
 		}
+		hydrated := []ManagedMembership{membership}
+		if err := hydrateMembershipPermissions(ctx, q, hydrated); err != nil {
+			return err
+		}
+		membership = hydrated[0]
 		return recordMembershipAudit(ctx, q, arg.TenantActor, auditActionMembershipUpdateRole, membership, map[string]any{
 			"scope":        membership.Scope,
 			"previousRole": current.Role,

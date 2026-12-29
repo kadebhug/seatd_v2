@@ -10,9 +10,9 @@ Prerequisites:
 - Bash 4 or later
 - GNU Make
 - Git
-- Go 1.24 or later
+- Go 1.27.5 or later
 - Node.js 24 and npm 11
-- Flutter stable
+- Flutter 3.38.9 (the version CI pins; other versions rewrite `pubspec.lock`)
 - Docker and Docker Compose
 
 Bootstrap a clean checkout with:

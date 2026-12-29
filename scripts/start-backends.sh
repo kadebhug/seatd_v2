@@ -18,7 +18,7 @@ elif [[ -f .env.example ]]; then
 fi
 
 if ! command -v go >/dev/null 2>&1; then
-  printf 'error: go is required; install Go 1.24+\n' >&2
+  printf 'error: go is required; install Go 1.27.5+\n' >&2
   exit 1
 fi
 

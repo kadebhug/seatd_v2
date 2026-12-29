@@ -20,10 +20,11 @@ jobs:
       - uses: subosito/flutter-action@v2
         with:
           channel: stable
+          flutter-version: 3.38.9
       - run: npm ci
-      - run: dart pub get --directory packages/dart-seatd-client
-      - run: flutter pub get --directory apps/waiter
-      - run: flutter pub get --directory apps/display
+      - run: dart pub get --enforce-lockfile --directory packages/dart-seatd-client
+      - run: flutter pub get --enforce-lockfile --directory apps/waiter
+      - run: flutter pub get --enforce-lockfile --directory apps/display
       - run: go build ./apps/api/cmd/api ./apps/worker/cmd/worker ./apps/realtime/cmd/realtime
       - run: npm run build --workspaces --if-present
       - run: dart analyze
