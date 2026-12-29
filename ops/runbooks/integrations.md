@@ -36,6 +36,10 @@ inbox row is returned and Seatd table state is not mutated a second time.
 
 - `occupancy_mismatch` with `auto_corrected` was corrected by Seatd.
 - `ambiguous_conflict` requires operator review because an active assist exists.
+  Seatd leaves the table unchanged. If a live webhook caused it, the discrepancy
+  `details` carry `source: webhook` and the external event id, and the inbox row is
+  `skipped`. Resolve the assist, then clear or occupy the table by hand, or replay
+  the webhook if it still reflects the POS.
 - `unmapped_table` requires a table mapping before Seatd can apply external state.
 
 ## Reference POS Webhook

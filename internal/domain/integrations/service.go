@@ -49,6 +49,8 @@ var (
 	ErrForbidden  = errors.New("forbidden")
 	ErrValidation = errors.New("validation failed")
 	ErrNotFound   = errors.New("not found")
+
+	errHeldForReview = errors.New("held for review: table has an open assist request")
 )
 
 type Adapter interface {
@@ -396,6 +398,11 @@ func (s *Service) ReceiveWebhook(ctx context.Context, vendor string, connectionI
 		return WebhookResult{Webhook: webhook}, err
 	}
 	if err := s.applyWebhookFact(ctx, connection, fact); err != nil {
+		if errors.Is(err, errHeldForReview) {
+			webhook, err = s.markWebhook(ctx, webhook.ID, WebhookSkipped, err.Error())
+			observability.RecordSpanError(span, err)
+			return WebhookResult{Webhook: webhook}, err
+		}
 		observability.RecordSpanError(span, err)
 		webhook, markErr := s.markWebhook(ctx, webhook.ID, WebhookFailed, err.Error())
 		if markErr != nil {
@@ -438,6 +445,11 @@ func (s *Service) ReplayWebhook(ctx context.Context, actor TenantActor, webhookI
 		return WebhookResult{Webhook: webhook}, err
 	}
 	if err := s.applyWebhookFact(ctx, connection, fact); err != nil {
+		if errors.Is(err, errHeldForReview) {
+			webhook, err = s.markWebhook(ctx, webhook.ID, WebhookSkipped, err.Error())
+			observability.RecordSpanError(span, err)
+			return WebhookResult{Webhook: webhook}, err
+		}
 		observability.RecordSpanError(span, err)
 		webhook, markErr := s.markWebhook(ctx, webhook.ID, WebhookFailed, err.Error())
 		if markErr != nil {
@@ -603,9 +615,46 @@ func (s *Service) applyWebhookFact(ctx context.Context, connection Connection, f
 	if current.Status == fact.Status {
 		return nil
 	}
+	hasAssists, err := s.hasActiveAssists(ctx, connection, *mapping.TableID)
+	if err != nil {
+		observability.RecordSpanError(span, err)
+		return err
+	}
+	if hasAssists {
+		if err := s.recordWebhookConflict(ctx, connection, mapping, current, fact); err != nil {
+			observability.RecordSpanError(span, err)
+			return err
+		}
+		return errHeldForReview
+	}
 	err = s.applyTableState(ctx, connection, *mapping.TableID, current.Version, fact.Status, fact.PartySize)
 	observability.RecordSpanError(span, err)
 	return err
+}
+
+// recordWebhookConflict stores a held webhook as the same ambiguous_conflict
+// discrepancy reconciliation records. Discrepancies must belong to a
+// reconciliation run, so the single-table check gets a run of its own.
+func (s *Service) recordWebhookConflict(ctx context.Context, connection Connection, mapping Mapping, current tableState, fact WebhookFact) error {
+	details, err := json.Marshal(map[string]string{
+		"source":          "webhook",
+		"externalEventId": fact.ExternalEventID,
+	})
+	if err != nil {
+		return fmt.Errorf("encoding webhook conflict details: %w", err)
+	}
+	run, err := s.createRun(ctx, connection)
+	if err != nil {
+		return fmt.Errorf("creating webhook conflict run: %w", err)
+	}
+	if _, err := s.recordDiscrepancy(ctx, connection, run.ID, mapping, mapping.TableID, fact.ExternalTableID, "ambiguous_conflict", &current.Status, &fact.Status, ResolutionReview, details); err != nil {
+		_, finishErr := s.finishRun(ctx, run.ID, "failed", 1, 0, 0, err.Error())
+		return errors.Join(fmt.Errorf("recording webhook conflict: %w", err), finishErr)
+	}
+	if _, err := s.finishRun(ctx, run.ID, "completed", 1, 1, 0, ""); err != nil {
+		return fmt.Errorf("finishing webhook conflict run: %w", err)
+	}
+	return nil
 }
 
 func (s *Service) applyTableState(ctx context.Context, connection Connection, tableID uuid.UUID, expectedVersion int32, status string, partySize *int32) error {

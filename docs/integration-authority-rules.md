@@ -11,7 +11,8 @@ Seatd integrations translate vendor records into canonical Seatd operations. Cor
 ## Assists
 
 - Seatd is authoritative for assist requests and assist lifecycle state.
-- If a POS state conflicts with a table that has an unresolved assist, reconciliation records an `ambiguous_conflict` discrepancy for operator review.
+- If a POS state conflicts with a table that has an unresolved assist, live webhooks, webhook replays, and reconciliation all leave the table unchanged and record an `ambiguous_conflict` discrepancy for operator review.
+- A held webhook stays in the inbox as `skipped` and can be replayed once the assist is resolved.
 
 ## Auto-Correction
 
