@@ -91,6 +91,8 @@ func main() {
 		}
 	}()
 
+	go realtime.RunRevocationChecks(ctx, pool, hub, logger, realtime.RevocationCheckInterval)
+
 	mux := httpkit.NewStatusMux(cfg, logger, metrics)
 	mux.Handle("/v1/", realtime.NewHandler(cfg, logger, pool, hub, wsConfig))
 	if err := httpkit.Run(ctx, cfg, logger, mux, metrics); err != nil {

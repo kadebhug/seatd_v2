@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"log/slog"
+	"maps"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -102,6 +104,44 @@ func (h *Hub) Unsubscribe(client *Client) {
 		client.close()
 		h.metrics.ConnectionsClosed.Add(1)
 	})
+}
+
+// connectedDevices returns each connected device once.
+func (h *Hub) connectedDevices() []uuid.UUID {
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+	seen := make(map[uuid.UUID]struct{})
+	for _, scoped := range h.clients {
+		for client := range scoped {
+			seen[client.deviceID] = struct{}{}
+		}
+	}
+	return slices.Collect(maps.Keys(seen))
+}
+
+// disconnectDevices closes every connection the given devices hold.
+func (h *Hub) disconnectDevices(ctx context.Context, deviceIDs []uuid.UUID) {
+	if len(deviceIDs) == 0 {
+		return
+	}
+	var clients []*Client
+	h.mu.RLock()
+	for _, scoped := range h.clients {
+		for client := range scoped {
+			if slices.Contains(deviceIDs, client.deviceID) {
+				clients = append(clients, client)
+			}
+		}
+	}
+	h.mu.RUnlock()
+	for _, client := range clients {
+		h.logger.InfoContext(ctx, "closing realtime connection for revoked device",
+			"organisation_id", client.scope.OrganisationID,
+			"location_id", client.scope.LocationID,
+			"device_id", client.deviceID,
+		)
+		h.Unsubscribe(client)
+	}
 }
 
 func (h *Hub) Publish(ctx context.Context, event events.Envelope) {

@@ -23,6 +23,11 @@ In staging and production, a request without a device credential is refused with
 `401 unauthorized`, whatever headers it carries. Access tokens are not accepted
 in URLs.
 
+The gateway rechecks connected devices every 5 seconds and closes the connections
+of any that have been revoked. Reconnecting then fails with `401 unauthorized`.
+If the check cannot reach the database, connections stay open until a later check
+succeeds.
+
 When `SEATD_ENV` is `local` or `test`, clients may instead identify themselves
 with these headers. They carry IDs rather than secrets, so they are a development
 convenience and not authentication:
