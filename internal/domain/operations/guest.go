@@ -449,13 +449,16 @@ func (s *Service) RevokeTableQRCapability(ctx context.Context, organisationID, l
 	return capability, err
 }
 
+// resolveQRCapability finds the table a guest's token belongs to. The token is
+// the only thing a guest sends, so the tenant is unknown until it resolves and
+// the lookup cannot run in a tenant context.
 func (s *Service) resolveQRCapability(ctx context.Context, token string) (db.TableQrCapability, error) {
 	prefix, hash, err := TokenLookupParts(token)
 	if err != nil {
 		return db.TableQrCapability{}, ErrNotFound
 	}
 	var match db.TableQrCapability
-	err = s.inTx(ctx, func(q *db.Queries) error {
+	err = s.inCrossTenantReadTx(ctx, func(q *db.Queries) error {
 		candidates, err := q.ListActiveTableQRCapabilitiesByPrefix(ctx, prefix)
 		if err != nil {
 			return fmt.Errorf("listing qr capabilities by prefix: %w", err)

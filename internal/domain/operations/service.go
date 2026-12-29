@@ -501,10 +501,17 @@ func clearTableInTx(ctx context.Context, q *db.Queries, arg ClearTableParams) (C
 	return ClearTableResult{Table: state.Table, Occupancy: updated, Session: session}, nil
 }
 
-func (s *Service) inTx(ctx context.Context, fn func(*db.Queries) error) error {
-	tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{})
+// inCrossTenantReadTx lets fn read rows of every tenant. Use it only to find out
+// which tenant a credential belongs to, then do the work in inTenantTx. The
+// access is read-only and ends with the transaction.
+func (s *Service) inCrossTenantReadTx(ctx context.Context, fn func(*db.Queries) error) error {
+	tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{AccessMode: pgx.ReadOnly})
 	if err != nil {
 		return fmt.Errorf("beginning transaction: %w", err)
+	}
+
+	if _, err := tx.Exec(ctx, "SELECT set_config('seatd.platform_admin', 'true', true)"); err != nil {
+		return rollback(tx, ctx, fmt.Errorf("setting cross-tenant context: %w", err))
 	}
 
 	if err := fn(s.queries.WithTx(tx)); err != nil {

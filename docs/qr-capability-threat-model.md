@@ -11,7 +11,7 @@ QR capabilities allow a guest at a table to perform narrowly scoped actions such
 | Token guessing | Generate high-entropy opaque tokens; store lookup prefixes and compare hashes |
 | Token leakage through logs | Redact sensitive query/header values at proxies and application boundaries |
 | Replay after rotation | Support revocation and expiry through `revoked_at` and `expires_at` |
-| Cross-location use | Capability rows carry organisation, location, and table IDs and are protected by RLS |
+| Cross-location use | Capability rows carry organisation, location, and table IDs and are protected by RLS. Only the token lookup reads across tenants, in a read-only transaction; everything after it runs in the matched table's tenant context |
 | Disabled table/location use | Capability lookup joins active locations and tables |
 | Request flooding | Add route-level rate limits and per-action cooldowns before guest endpoints are exposed |
 | PII collection | Do not collect guest PII by default |
