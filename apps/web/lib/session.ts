@@ -122,7 +122,9 @@ export function canManagePlatformAdmins(session: SeatdSession): boolean {
   return session.roles.includes("platform_admin");
 }
 
-export function platformRoleLabel(session: SeatdSession): string {
+export type PlatformRoleLabel = "Platform" | "Platform admin" | "Support";
+
+export function platformRoleLabel(session: SeatdSession): PlatformRoleLabel {
   if (session.roles.includes("platform_admin")) {
     return "Platform admin";
   }

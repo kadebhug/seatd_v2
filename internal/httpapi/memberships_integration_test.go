@@ -68,6 +68,9 @@ func TestMemberManagementProvisionByEmail(t *testing.T) {
 	if updated.Role != identity.RoleWaiter {
 		t.Fatalf("updated role = %q, want waiter", updated.Role)
 	}
+	if len(updated.Permissions) == 0 {
+		t.Fatalf("updated permissions = %#v, want effective permissions", updated.Permissions)
+	}
 
 	disableRec := assertDeviceRequestStatus(t, handler, http.MethodPost, "/v1/memberships/location/"+created.ID+"/disable", fixture, uuid.Nil, fixture.OwnerRef, "", http.StatusOK)
 	var disabled membershipDTO

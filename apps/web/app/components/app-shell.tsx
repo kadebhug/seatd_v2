@@ -1,6 +1,7 @@
 import Image from "next/image";
 import Link from "next/link";
 import type React from "react";
+import type { PlatformRoleLabel } from "../../lib/session";
 import { NavLink } from "./nav-link";
 
 export type AppNavItem = {
@@ -9,7 +10,7 @@ export type AppNavItem = {
 };
 
 type AppShellProps = Readonly<{
-  role: "Owner" | "Platform";
+  role: "Owner" | PlatformRoleLabel;
   homeHref: string;
   displayName: string;
   actorRef: string;
