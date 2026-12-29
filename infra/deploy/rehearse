@@ -1,0 +1,123 @@
+#!/usr/bin/env bash
+# Rehearses real deployments on a throwaway machine, over SSH, with systemd and
+# Postgres. CI runs it. It creates users and databases, so never run it elsewhere.
+set -euo pipefail
+cd "$(dirname -- "${BASH_SOURCE[0]}")/../.."
+
+if [[ "${CI:-}" != true || "$EUID" != 0 ]]; then
+  echo "error: this changes the whole machine and is only for CI." >&2
+  exit 1
+fi
+
+work="$(mktemp -d)"
+chmod 755 "$work"
+trap 'rm -rf "$work"' EXIT
+step() { printf '\n== %s\n' "$*"; }
+fail() { printf 'FAILED: %s\n' "$*" >&2; tail -n 40 /var/log/seatd-deploy.log >&2 || true; exit 1; }
+admin() { PGPASSWORD=rehearsal psql -h localhost -U rehearsal_admin -d "${2:-seatd}" -X -q -At -v ON_ERROR_STOP=1 -c "$1"; }
+server() {
+  ssh -i "$work/key" -T -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes \
+    -o HostKeyAlias=seatd -o UserKnownHostsFile="$work/known_hosts" seatd-deploy@localhost "$1"
+}
+expect() { # expect success|failure TEXT COMMAND...
+  local want="$1" text="$2" got=success
+  shift 2
+  "$@" >"$work/output" 2>&1 || got=failure
+  cat "$work/output"
+  if [[ "$got" != "$want" ]]; then fail "expected $want"; fi
+  grep -qF "$text" "$work/output" || fail "expected to see: $text"
+}
+running() { # running COMMIT: all three services answer as this release
+  local port
+  for port in 8080 8081 8082; do
+    [[ "$(curl -fsS --noproxy 127.0.0.1 "http://127.0.0.1:$port/version")" == *"\"commit\":\"$1\""* ]] || fail "port $port is not running $1"
+  done
+}
+variant() { # variant NAME COMMIT: copy the good bundle under another commit ID
+  mkdir "$work/$1"
+  tar -xzf "$work/good.tar.gz" -C "$work/$1"
+  printf '%s\n' "$2" >"$work/$1/REVISION"
+}
+pack() { tar -czf "$work/$1.tar.gz" -C "$work/$1" .; }
+send() { server "deploy $2" <"$work/$1.tar.gz"; }
+
+step "Existing database at migration 16, with data and no migration record"
+runuser -u postgres -- psql -X -q -v ON_ERROR_STOP=1 <<'SQL'
+CREATE ROLE rehearsal_admin SUPERUSER LOGIN PASSWORD 'rehearsal';
+CREATE ROLE seatd_app NOLOGIN;
+CREATE ROLE rehearsal_service LOGIN PASSWORD 'rehearsal' IN ROLE seatd_app;
+CREATE DATABASE seatd OWNER rehearsal_admin;
+SQL
+for file in infra/database/migrations/*.up.sql; do
+  if [[ "$file" != *000017_* ]]; then
+    PGPASSWORD=rehearsal psql -h localhost -U rehearsal_admin -d seatd -X -q -v ON_ERROR_STOP=1 -f "$file" >/dev/null 2>&1 || fail "$file"
+  fi
+  if [[ "$file" == *000016_* ]]; then break; fi
+done
+admin "INSERT INTO organisations (slug, name) VALUES ('rehearsal', 'Rehearsal venue')"
+
+step "Prepare the server"
+ssh-keygen -q -t ed25519 -N '' -C '' -f "$work/key"
+./infra/deploy/setup-server "$work/key.pub"
+printf 'seatd %s\n' "$(cut -d' ' -f1,2 /etc/ssh/ssh_host_ed25519_key.pub)" >"$work/known_hosts"
+expect failure "is empty" server check
+sed -i \
+  -e 's#^SEATD_DATABASE_URL=.*#SEATD_DATABASE_URL=postgres://rehearsal_service:rehearsal@localhost:5432/seatd?sslmode=disable#' \
+  -e 's#^\(SEATD_INTERNAL_API_SECRET\|SEATD_REFERENCE_POS_WEBHOOK_SECRET\)=.*#\1=rehearsal#' /etc/seatd-deploy/services.env
+sed -i -e 's#^PGUSER=.*#PGUSER=rehearsal_admin#' -e 's#^PGPASSWORD=.*#PGPASSWORD=rehearsal#' /etc/seatd-deploy/database-admin.env
+./infra/deploy/setup-server "$work/key.pub" >/dev/null
+grep -q '^PGUSER=rehearsal_admin$' /etc/seatd-deploy/database-admin.env || fail "running setup again lost settings"
+
+step "The key can do nothing else"
+expect failure "can only check or deploy" server "id"
+expect failure "can only check or deploy" server "baseline 16"
+expect failure "expected a full commit ID" server "deploy main; id"
+
+first="$(git rev-parse HEAD)"
+./infra/deploy/build-bundle "$(go env GOARCH)" "$work/good.tar.gz"
+
+step "Refuse until the migration record exists"
+expect failure "no record of which migrations" send good "$first"
+/usr/local/sbin/seatd-deploy baseline 16
+
+step "Refuse while an older API is still running"
+python3 -m http.server 8080 --bind 127.0.0.1 >/dev/null 2>&1 &
+old=$!
+sleep 1
+expect success "using the port for: api" server check
+expect failure "using the port for: api" send good "$first"
+kill "$old"
+wait "$old" 2>/dev/null || true
+
+step "First deployment runs migration 17"
+expect success "Deployed $first" send good "$first"
+running "$first"
+[[ "$(admin 'SELECT version FROM schema_migrations')" == 17 ]] || fail "expected migration 17"
+expect success "Ready to deploy." server check
+
+step "A failing migration rolls back and the old release returns"
+bad=1111111111111111111111111111111111111111
+variant bad-migration "$bad"
+echo 'CREATE TABLE half_done (id int);' >"$work/bad-migration/migrations/000018_first.up.sql"
+echo 'SELECT * FROM missing_table;' >"$work/bad-migration/migrations/000019_second.up.sql"
+pack bad-migration
+expect failure "The previous release is running again." send bad-migration "$bad"
+running "$first"
+[[ "$(admin "SELECT version || '/' || (to_regclass('half_done') IS NULL) FROM schema_migrations")" == 17/true ]] || fail "the migration was not rolled back"
+
+step "A release that cannot start is replaced by the old one"
+broken=2222222222222222222222222222222222222222
+variant broken "$broken"
+printf '#!/bin/sh\nexit 1\n' >"$work/broken/bin/worker"
+pack broken
+expect failure "The previous release is running again." send broken "$broken"
+running "$first"
+
+step "The first backup restores to the data from before the migration"
+backup="$(find /var/lib/seatd-deploy/backups -name 'seatd-*.dump' | sort | head -n 1)"
+admin "CREATE DATABASE restored" postgres
+PGPASSWORD=rehearsal pg_restore -h localhost -U rehearsal_admin --exit-on-error -d restored "$backup"
+[[ "$(admin 'SELECT name FROM organisations' restored)" == "Rehearsal venue" ]] || fail "the backup is missing data"
+[[ "$(admin 'SELECT version FROM schema_migrations' restored)" == 16 ]] || fail "the backup is from the wrong moment"
+
+printf '\nRehearsal passed.\n'

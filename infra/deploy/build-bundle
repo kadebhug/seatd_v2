@@ -1,0 +1,22 @@
+#!/usr/bin/env bash
+# Usage: infra/deploy/build-bundle ARCHITECTURE OUTPUT.tar.gz
+set -euo pipefail
+cd "$(dirname -- "${BASH_SOURCE[0]}")/../.."
+
+arch="$1"
+output="$(realpath -m "$2")"
+revision="$(git rev-parse HEAD)"
+built="$(git show -s --format=%cI HEAD)"
+staging="$(mktemp -d)"
+trap 'rm -rf "$staging"' EXIT
+
+mkdir -p "$staging/bin" "$staging/migrations"
+for service in api worker realtime; do
+  CGO_ENABLED=0 GOOS=linux GOARCH="$arch" go build -trimpath \
+    -ldflags "-s -w -X main.version=${revision:0:12} -X main.commit=$revision -X main.date=$built" \
+    -o "$staging/bin/$service" "./apps/$service/cmd/$service"
+done
+cp infra/database/migrations/*.up.sql "$staging/migrations/"
+printf '%s\n' "$revision" >"$staging/REVISION"
+printf '%s\n' "$arch" >"$staging/ARCHITECTURE"
+tar -czf "$output" -C "$staging" .

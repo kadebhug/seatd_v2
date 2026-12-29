@@ -1,0 +1,7 @@
+#!/bin/sh
+# The only thing GitHub's SSH key can run on this server.
+case "${SSH_ORIGINAL_COMMAND:-}" in
+  check) exec sudo -n /usr/local/sbin/seatd-deploy check ;;
+  "deploy "*) exec sudo -n /usr/local/sbin/seatd-deploy deploy "${SSH_ORIGINAL_COMMAND#deploy }" ;;
+  *) echo "error: this key can only check or deploy Seatd." >&2; exit 2 ;;
+esac

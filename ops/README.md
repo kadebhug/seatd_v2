@@ -2,6 +2,9 @@
 
 Delivery automation, operational tooling, and runbooks belong here.
 
+[Deployment](runbooks/deployment.md) covers connecting a server, deploying,
+backups and restores.
+
 ## Incident Response
 
 Start with [Incident Triage](runbooks/incident-triage.md) when the symptom is

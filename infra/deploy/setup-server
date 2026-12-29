@@ -1,0 +1,65 @@
+#!/usr/bin/env bash
+# Prepares this server for deployments from GitHub. Safe to run again: it keeps
+# existing settings, starts nothing, and does not touch the database.
+set -euo pipefail
+
+here="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+key_file="${1:-}"
+
+fail() { printf 'error: %s\n' "$*" >&2; exit 1; }
+
+if ((EUID != 0)); then fail "run this with sudo."; fi
+if [[ ! -f "$key_file" ]]; then fail "usage: sudo infra/deploy/setup-server PUBLIC_KEY_FILE"; fi
+if [[ "$(wc -l <"$key_file")" -gt 1 ]] || ! grep -Eq '^ssh-ed25519 [A-Za-z0-9+/=]+( [^"]*)?$' "$key_file"; then
+  fail "$key_file is not an ed25519 public key. Use the file that ends in .pub."
+fi
+if [[ ! -d /run/systemd/system ]]; then fail "this server does not use systemd, which these scripts need."; fi
+missing=()
+for tool in curl flock pg_dump pg_restore psql runuser ss sudo tar visudo; do
+  command -v "$tool" >/dev/null || missing+=("$tool")
+done
+if ((${#missing[@]})); then fail "install these first: ${missing[*]}"; fi
+
+if ! id seatd-app >/dev/null 2>&1; then
+  useradd --system --no-create-home --home-dir / --shell /usr/sbin/nologin seatd-app
+fi
+if ! id seatd-deploy >/dev/null 2>&1; then
+  useradd --system --create-home --home-dir /var/lib/seatd-deploy --shell /bin/sh seatd-deploy
+fi
+# No password can match '*', but unlike a locked account it still allows the key.
+usermod -p '*' seatd-deploy
+
+install -d -m 0755 /opt/seatd-deploy /opt/seatd-deploy/releases /usr/local/lib/seatd
+install -d -m 0755 -o root -g root /var/lib/seatd-deploy /var/lib/seatd-deploy/.ssh
+install -d -m 0700 /etc/seatd-deploy /var/lib/seatd-deploy/backups
+install -m 0755 "$here/seatd-deploy" /usr/local/sbin/seatd-deploy
+install -m 0755 "$here/ssh-entry" /usr/local/lib/seatd/ssh-entry
+install -m 0644 "$here/seatd-app@.service" /etc/systemd/system/seatd-app@.service
+for name in services database-admin; do
+  if [[ ! -e "/etc/seatd-deploy/$name.env" ]]; then install -m 0600 "$here/$name.env.example" "/etc/seatd-deploy/$name.env"; fi
+done
+
+# ssh-entry decides which subcommands the key may run. sudo-rs, the default on
+# newer Ubuntu releases, does not allow wildcards here.
+sudoers="$(mktemp)"
+trap 'rm -f "$sudoers"' EXIT
+cat >"$sudoers" <<'RULES'
+seatd-deploy ALL=(root) NOPASSWD: /usr/local/sbin/seatd-deploy
+RULES
+visudo -cqf "$sudoers" || fail "the sudo rule is not valid on this server."
+install -m 0440 "$sudoers" /etc/sudoers.d/seatd-deploy
+
+# This file and its folder are owned by root, so the key cannot add another key.
+printf 'restrict,command="/usr/local/lib/seatd/ssh-entry" %s\n' "$(cat "$key_file")" \
+  >/var/lib/seatd-deploy/.ssh/authorized_keys
+chmod 0644 /var/lib/seatd-deploy/.ssh/authorized_keys
+
+systemctl daemon-reload
+
+printf '\nThe server is prepared. Nothing was started.\n'
+printf 'Next, fill in /etc/seatd-deploy/services.env and /etc/seatd-deploy/database-admin.env,\n'
+printf 'then run: sudo seatd-deploy check\n'
+if [[ -f /etc/ssh/ssh_host_ed25519_key.pub ]]; then
+  printf '\nValue for the GitHub secret SEATD_SSH_HOST_KEY:\n%s\n' \
+    "$(cut -d' ' -f1,2 /etc/ssh/ssh_host_ed25519_key.pub)"
+fi
